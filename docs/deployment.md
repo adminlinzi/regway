@@ -104,7 +104,7 @@ sudo systemctl enable --now docker-mirror-proxy
 
 ```bash
 git remote add origin git@github.com:<your-org>/docker-mirror-proxy.git
-git push -u origin main
+git push -u origin master
 ```
 
 3. 打语义化 tag 并推送，触发 Actions：
