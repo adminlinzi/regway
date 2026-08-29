@@ -78,6 +78,15 @@ EOF
 
 > 同理可为 `ghcr.io`、`quay.io`、`gcr.io`、`mcr.microsoft.com`、`public.ecr.aws` 各建一份 `hosts.toml`，把 `server` 设为对应上游官方地址、`host."http://<EIP>:8080"` 指向代理。所有上游共用同一个代理地址即可。
 
+为免去逐份手写，仓库提供一键脚本 `examples/containerd/setup.sh`，自动为上述 8 个主流上游生成 `hosts.toml`：
+
+```bash
+# 用法：./setup.sh <代理地址>
+sudo ./examples/containerd/setup.sh http://<EIP>:8080
+# 脚本会在 /etc/containerd/certs.d/<registry>/hosts.toml 写入配置
+sudo systemctl restart containerd
+```
+
 ### 2.3 生效
 
 ```bash

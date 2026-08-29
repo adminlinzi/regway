@@ -56,13 +56,23 @@ server:
 
 ## 三、systemd 部署（不使用 compose）
 
-若希望以二进制直接运行：
+若希望以二进制直接运行，仓库已提供开箱即用的 unit 文件 `deploy/docker-mirror-proxy.service`，可直接复制使用（含 `RestartSec`、`CACHE_DIR` 等生产建议）：
 
 ```bash
 # 下载 release 中的 docker-mirror-proxy-linux-amd64
 sudo mv docker-mirror-proxy-linux-amd64 /usr/local/bin/docker-mirror-proxy
 sudo chmod +x /usr/local/bin/docker-mirror-proxy
 
+# 复制随仓库提供的 systemd unit（按需调整 Environment）
+sudo cp deploy/docker-mirror-proxy.service /etc/systemd/system/
+sudo mkdir -p /var/cache/docker-mirror-proxy
+sudo systemctl daemon-reload
+sudo systemctl enable --now docker-mirror-proxy
+```
+
+也可手写下述最小 unit（功能相同，仅缺 `RestartSec` 等加固项）：
+
+```bash
 sudo tee /etc/systemd/system/docker-mirror-proxy.service > /dev/null <<'EOF'
 [Unit]
 Description=docker-mirror-proxy

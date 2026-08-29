@@ -192,6 +192,17 @@ EOF
 
 ## 八、开发与 CI
 
+项目提供 `Makefile` 统一管理构建、测试、打包：
+
+```bash
+make build   # 编译二进制（注入版本/Commit/Date，输出 ./docker-mirror-proxy）
+make test    # 运行全部单元测试（go test ./...）
+make vet     # 静态检查（go vet ./...）
+make run     # 以 config.yaml 直接运行
+make docker  # 构建本地镜像 docker-mirror-proxy:<version>
+make clean   # 删除编译产物
+```
+
 - 本地运行：`go run . -config config.yaml`
 - 单元测试：`go test ./...`
 - 打 tag 发布：`git tag v1.0.0 && git push origin v1.0.0`
