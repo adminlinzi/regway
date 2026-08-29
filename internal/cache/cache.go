@@ -170,14 +170,19 @@ func (c *Cache) enforceQuota() {
 		return
 	}
 	dir := filepath.Join(c.dir, "blobs")
-	var files []os.FileInfo
+	type fileInfo struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var files []fileInfo
 	var total int64
 	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}
 		total += info.Size()
-		files = append(files, info)
+		files = append(files, fileInfo{path: path, size: info.Size(), mod: info.ModTime()})
 		return nil
 	})
 
@@ -186,15 +191,14 @@ func (c *Cache) enforceQuota() {
 		return
 	}
 	sort.Slice(files, func(i, j int) bool {
-		return files[i].ModTime().Before(files[j].ModTime())
+		return files[i].mod.Before(files[j].mod)
 	})
 	for _, f := range files {
 		if total <= threshold {
 			break
 		}
-		p := filepath.Join(dir, f.Name())
-		if sz, err := os.Stat(p); err == nil {
-			_ = os.Remove(p)
+		if sz, err := os.Stat(f.path); err == nil {
+			_ = os.Remove(f.path)
 			total -= sz.Size()
 		}
 	}

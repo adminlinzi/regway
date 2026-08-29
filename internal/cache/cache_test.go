@@ -1,0 +1,92 @@
+package cache
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestBlobCache(t *testing.T) {
+	dir := t.TempDir()
+	c := New(true, dir, 10)
+
+	digest := "sha256:abc123"
+	var sink bytes.Buffer
+	src := bytes.NewReader([]byte("hello blob"))
+	if err := c.PutBlobStream(digest, src, &sink); err != nil {
+		t.Fatal(err)
+	}
+	if sink.String() != "hello blob" {
+		t.Fatalf("client received %q", sink.String())
+	}
+
+	path, ok := c.HasBlob(digest)
+	if !ok {
+		t.Fatal("blob not found in cache")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "hello blob" {
+		t.Fatalf("cached file = %q (err=%v)", string(data), err)
+	}
+}
+
+func TestBlobCacheBestEffortOnWriteError(t *testing.T) {
+	// 非法 digest 无法缓存，但仍应把数据透传给客户端
+	dir := t.TempDir()
+	c := New(true, dir, 10)
+	var sink bytes.Buffer
+	src := bytes.NewReader([]byte("data"))
+	if err := c.PutBlobStream("not-a-digest", src, &sink); err != nil {
+		t.Fatal(err)
+	}
+	if sink.String() != "data" {
+		t.Fatalf("client should still receive data, got %q", sink.String())
+	}
+}
+
+func TestManifestCacheTTL(t *testing.T) {
+	dir := t.TempDir()
+	c := New(true, dir, 10)
+	key := "docker.io/library/mysql:8.0"
+
+	// 过期 -> 不应命中
+	c.PutManifest(key, []byte("body-expired"), map[string]string{"Content-Type": "application/json"}, -1)
+	if _, _, ok := c.GetManifest(key); ok {
+		t.Fatal("expired manifest should not be returned")
+	}
+
+	// 未过期 -> 命中且头被保留
+	c.PutManifest(key, []byte("body-ok"), map[string]string{"Content-Type": "application/json", "Docker-Content-Digest": "sha256:x"}, 60)
+	data, headers, ok := c.GetManifest(key)
+	if !ok {
+		t.Fatal("manifest should be cached")
+	}
+	if string(data) != "body-ok" {
+		t.Fatalf("body = %q", string(data))
+	}
+	if headers["Content-Type"] != "application/json" || headers["Docker-Content-Digest"] != "sha256:x" {
+		t.Fatalf("headers lost: %v", headers)
+	}
+}
+
+func TestEnforceQuota(t *testing.T) {
+	dir := t.TempDir()
+	c := New(true, dir, 1) // 1MB 上限
+
+	for i := 0; i < 5; i++ {
+		d := "sha256:" + string(rune('a'+i)) + "blob"
+		// 每个 300KB，共 1.5MB，触发 LRU 淘汰
+		_ = c.PutBlobStream(d, bytes.NewReader(bytes.Repeat([]byte("x"), 300000)), io.Discard)
+	}
+	c.enforceQuota() // 同步再执行一次，便于断言
+
+	entries, err := os.ReadDir(filepath.Join(dir, "blobs", "sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) > 4 {
+		t.Fatalf("expected LRU eviction, still %d blobs", len(entries))
+	}
+}
