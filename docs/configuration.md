@@ -22,6 +22,9 @@ server:
     enabled: false         # true 时启用 HTTPS（需 cert_file / key_file）
     cert_file: ""          # 证书文件路径
     key_file: ""           # 私钥文件路径
+  metrics:
+    enabled: true          # 暴露 Prometheus 指标端点
+    path: "/metrics"       # 指标端点路径
 
 cache:
   enabled: true            # 是否启用磁盘缓存
@@ -46,6 +49,8 @@ allowlist:                 # 可选，留空=允许所有
 | `tls.enabled` | `false` | 启用 HTTPS |
 | `tls.cert_file` | `""` | PEM 证书（HTTPS 时必填） |
 | `tls.key_file` | `""` | PEM 私钥（HTTPS 时必填） |
+| `metrics.enabled` | `true` | 暴露 Prometheus 指标端点 |
+| `metrics.path` | `/metrics` | 指标端点路径 |
 
 ### cache
 
@@ -110,6 +115,8 @@ upstreams:
 | `LISTEN` | 覆盖监听地址 |
 | `CACHE_DIR` | 覆盖缓存目录 |
 | `CACHE_MAX_SIZE_MB` | 覆盖缓存上限 |
+| `METRICS_ENABLED` | 覆盖指标开关（`true`/`false`） |
+| `METRICS_PATH` | 覆盖指标端点路径 |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_PASSWORD` | Docker Hub 账号/Token（提升限额） |
 | `DMP_AUTH_<NAME>_USER` / `DMP_AUTH_<NAME>_PASS` | 任意上游凭证（`<NAME>` 为上游 name，非字母数字替换为 `_`，例如 `DOCKER_IO`） |
 

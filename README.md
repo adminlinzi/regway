@@ -20,6 +20,7 @@
 | 本地磁盘缓存 | 镜像层(blob)按 digest 永久缓存，manifest 带 TTL，超出容量按 LRU 淘汰 |
 | HTTP / HTTPS 双协议 | 默认 HTTP（配合 `insecure-registries` 或 `http://` 镜像即用），可挂载证书启用 HTTPS |
 | IP 白名单 | 默认开放，可配置仅允许你的国内服务器 IP/CIDR 访问，防带宽盗用 |
+| Prometheus 监控 | 内置 `/metrics` 端点：拉取数、缓存命中/未命中、回源字节、上游耗时直方图、在途请求、错误数 |
 | 一键部署 | `docker compose up -d` 即可在海外主机启动 |
 | 自动化发布 | 打 `v*` tag 自动构建多平台镜像推 GHCR、产出二进制 release 资产、自动生成 release notes |
 
@@ -105,6 +106,7 @@ allowlist:
 | `CACHE_MAX_SIZE_MB` | 覆盖缓存上限 |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_PASSWORD` | Docker Hub 账号/Token，提升限额 |
 | `DMP_AUTH_<NAME>_USER` / `DMP_AUTH_<NAME>_PASS` | 任意上游的账号/密码（`<NAME>` 为上游 name，点等非法字符替换为 `_`，如 `DOCKER_IO`） |
+| `METRICS_ENABLED` / `METRICS_PATH` | 覆盖 Prometheus 指标端点开关与路径 |
 
 ---
 
@@ -177,6 +179,18 @@ EOF
 > 改完无需重启节点，containerd 会即时生效（必要时 `systemctl restart containerd`）。
 
 更详细的 Docker / K8s / containerd 配置见 [docs/usage.md](docs/usage.md)。
+
+### 6.4 监控（Prometheus）
+
+服务内置 `/metrics` 端点（默认开启，可用 `server.metrics` 关闭或改路径），输出原生 Prometheus 文本格式，可被 Prometheus / VictoriaMetrics 直接抓取：
+
+- `dmp_pulls_total{upstream,type}`：拉取请求数
+- `dmp_cache_hits_total` / `dmp_cache_misses_total`：缓存命中 / 回源次数（命中率 = 命中 / (命中+未命中)）
+- `dmp_cache_bytes_total`：回源落盘累计字节
+- `dmp_upstream_request_duration_seconds{upstream}`：上游耗时直方图
+- `dmp_active_requests` / `dmp_errors_total{stage}`：在途请求与错误数
+
+抓取配置与指标详解见 [docs/deployment.md](docs/deployment.md) 的「监控」一节。
 
 ---
 

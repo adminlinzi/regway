@@ -25,8 +25,15 @@ type Config struct {
 
 // ServerConfig 描述监听与 TLS。
 type ServerConfig struct {
-	Listen string    `yaml:"listen"`
-	TLS    TLSConfig `yaml:"tls"`
+	Listen  string        `yaml:"listen"`
+	TLS     TLSConfig     `yaml:"tls"`
+	Metrics MetricsConfig `yaml:"metrics"`
+}
+
+// MetricsConfig 描述 Prometheus 指标端点。
+type MetricsConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Path    string `yaml:"path"`
 }
 
 // TLSConfig 描述 HTTPS 配置。
@@ -89,7 +96,10 @@ func ResolvePath(flagPath string) string {
 // Load 加载并合并配置。path 为空或文件不存在时，仅使用默认值。
 func Load(path string) (*Config, error) {
 	cfg := &Config{
-		Server: ServerConfig{Listen: ":8080"},
+		Server: ServerConfig{
+			Listen:  ":8080",
+			Metrics: MetricsConfig{Enabled: true, Path: "/metrics"},
+		},
 		Cache: CacheConfig{
 			Enabled:        true,
 			Dir:            "./cache",
@@ -128,6 +138,12 @@ func applyEnv(cfg *Config) {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			cfg.Cache.MaxSizeMB = n
 		}
+	}
+	if v := os.Getenv("METRICS_ENABLED"); v != "" {
+		cfg.Server.Metrics.Enabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("METRICS_PATH"); v != "" {
+		cfg.Server.Metrics.Path = v
 	}
 
 	// 1) Docker Hub 便捷别名

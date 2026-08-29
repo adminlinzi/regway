@@ -7,6 +7,7 @@ import (
 
 	"docker-mirror-proxy/internal/cache"
 	"docker-mirror-proxy/internal/config"
+	"docker-mirror-proxy/internal/metrics"
 )
 
 func TestPathRegex(t *testing.T) {
@@ -43,7 +44,7 @@ func TestPathRegex(t *testing.T) {
 }
 
 func TestAllowedOpen(t *testing.T) {
-	p := NewProxy(&config.Config{}, cache.New(false, "", 0))
+	p := NewProxy(&config.Config{}, cache.New(false, "", 0), metrics.New())
 	r := httptest.NewRequest(http.MethodGet, "/v2/", nil)
 	r.RemoteAddr = "1.2.3.4:1234"
 	if !p.allowed(r) {
@@ -52,7 +53,7 @@ func TestAllowedOpen(t *testing.T) {
 }
 
 func TestAllowedList(t *testing.T) {
-	p := NewProxy(&config.Config{Allowlist: []string{"203.0.113.10", "10.0.0.0/8"}}, cache.New(false, "", 0))
+	p := NewProxy(&config.Config{Allowlist: []string{"203.0.113.10", "10.0.0.0/8"}}, cache.New(false, "", 0), metrics.New())
 	cases := []struct {
 		addr   string
 		expect bool
@@ -71,7 +72,7 @@ func TestAllowedList(t *testing.T) {
 }
 
 func TestAllowedXForwardedFor(t *testing.T) {
-	p := NewProxy(&config.Config{Allowlist: []string{"203.0.113.10"}}, cache.New(false, "", 0))
+	p := NewProxy(&config.Config{Allowlist: []string{"203.0.113.10"}}, cache.New(false, "", 0), metrics.New())
 	r := httptest.NewRequest(http.MethodGet, "/v2/", nil)
 	r.RemoteAddr = "10.0.0.1:1111"
 	r.Header.Set("X-Forwarded-For", "203.0.113.10")

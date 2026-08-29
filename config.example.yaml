@@ -7,6 +7,9 @@ server:
     enabled: false         # 是否启用 HTTPS
     cert_file: ""          # 证书路径（启用 HTTPS 时必填）
     key_file: ""           # 私钥路径（启用 HTTPS 时必填）
+  metrics:
+    enabled: true          # 是否暴露 Prometheus 指标端点
+    path: "/metrics"       # 指标端点路径
 
 cache:
   enabled: true            # 是否启用本地磁盘缓存

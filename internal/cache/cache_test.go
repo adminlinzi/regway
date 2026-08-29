@@ -15,7 +15,7 @@ func TestBlobCache(t *testing.T) {
 	digest := "sha256:abc123"
 	var sink bytes.Buffer
 	src := bytes.NewReader([]byte("hello blob"))
-	if err := c.PutBlobStream(digest, src, &sink); err != nil {
+	if _, err := c.PutBlobStream(digest, src, &sink); err != nil {
 		t.Fatal(err)
 	}
 	if sink.String() != "hello blob" {
@@ -38,7 +38,7 @@ func TestBlobCacheBestEffortOnWriteError(t *testing.T) {
 	c := New(true, dir, 10)
 	var sink bytes.Buffer
 	src := bytes.NewReader([]byte("data"))
-	if err := c.PutBlobStream("not-a-digest", src, &sink); err != nil {
+	if _, err := c.PutBlobStream("not-a-digest", src, &sink); err != nil {
 		t.Fatal(err)
 	}
 	if sink.String() != "data" {
@@ -78,7 +78,7 @@ func TestEnforceQuota(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		d := "sha256:" + string(rune('a'+i)) + "blob"
 		// 每个 300KB，共 1.5MB，触发 LRU 淘汰
-		_ = c.PutBlobStream(d, bytes.NewReader(bytes.Repeat([]byte("x"), 300000)), io.Discard)
+		_, _ = c.PutBlobStream(d, bytes.NewReader(bytes.Repeat([]byte("x"), 300000)), io.Discard)
 	}
 	c.enforceQuota() // 同步再执行一次，便于断言
 

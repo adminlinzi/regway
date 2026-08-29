@@ -128,3 +128,34 @@ git push origin v1.0.0
 - 通过 `cache.max_size_mb` 控制上限，超出自动 LRU 淘汰。
 - 观察日志：`docker compose logs -f mirror`。
 - 更改 `config.yaml` 后 `docker compose restart mirror` 生效。
+
+## 六、监控（Prometheus）
+
+服务内置 Prometheus 指标端点（默认 `/metrics`，可通过 `server.metrics` 开关与改路径）。
+指标均为零外部依赖的原生 Prometheus 文本格式，可被 Prometheus / VictoriaMetrics 直接抓取。
+
+可用指标：
+
+| 指标 | 类型 | 说明 |
+| --- | --- | --- |
+| `dmp_pulls_total{upstream,type}` | counter | 拉取请求数（type: manifest/blob/tags） |
+| `dmp_cache_hits_total` | counter | 从本地磁盘缓存命中的次数 |
+| `dmp_cache_misses_total` | counter | 回源次数（缓存未命中） |
+| `dmp_cache_bytes_total` | counter | 回源落盘的累计字节数 |
+| `dmp_errors_total{stage}` | counter | 各阶段错误数（manifest/blob/proxy/cache_write） |
+| `dmp_upstream_request_duration_seconds{upstream}` | histogram | 上游请求耗时（秒） |
+| `dmp_active_requests` | gauge | 在途请求数 |
+| `dmp_build_info{version}` | gauge | 构建版本信息 |
+
+Prometheus 抓取配置示例：
+
+```yaml
+scrape_configs:
+  - job_name: docker-mirror-proxy
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["<EIP>:8080"]
+```
+
+> 指标端点默认与代理同端口暴露。若公网可达，建议在云防火墙仅对监控网段开放，或用反向代理加 Basic Auth 保护。
+> 缓存命中率 = `dmp_cache_hits_total / (dmp_cache_hits_total + dmp_cache_misses_total)`，可用于评估加速收益。

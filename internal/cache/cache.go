@@ -82,39 +82,39 @@ func (c *Cache) BumpAccess(digest string) {
 }
 
 // PutBlobStream 将 src 同时写入客户端 dst 与磁盘缓存（best-effort）。
-// 即便缓存写入失败，也保证客户端收到完整数据。
-func (c *Cache) PutBlobStream(digest string, src io.Reader, dst io.Writer) error {
+// 即便缓存写入失败，也保证客户端收到完整数据。返回实际透传给客户端的字节数。
+func (c *Cache) PutBlobStream(digest string, src io.Reader, dst io.Writer) (int64, error) {
 	p, err := c.blobPath(digest)
 	if err != nil {
 		// digest 非法，无法缓存，仅透传
-		_, copyErr := io.Copy(dst, src)
-		return copyErr
+		n, copyErr := io.Copy(dst, src)
+		return n, copyErr
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		_, _ = io.Copy(dst, src)
-		return nil
+		n, _ := io.Copy(dst, src)
+		return n, nil
 	}
 	tmp := p + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
-		_, _ = io.Copy(dst, src)
-		return nil
+		n, _ := io.Copy(dst, src)
+		return n, nil
 	}
 	defer os.Remove(tmp)
 
 	tw := &teeWriter{dst: dst, file: f}
 	if _, err := io.Copy(tw, src); err != nil {
 		_ = f.Close()
-		return err
+		return tw.count, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return tw.count, err
 	}
 	if err := os.Rename(tmp, p); err != nil {
-		return err
+		return tw.count, err
 	}
 	go c.enforceQuota()
-	return nil
+	return tw.count, nil
 }
 
 // manifestMeta 是 manifest 缓存的元数据。
@@ -205,9 +205,11 @@ func (c *Cache) enforceQuota() {
 }
 
 // teeWriter 同时写 dst 与 file；file 写入失败则停止缓存但不影响 dst。
+// count 记录成功写入 dst 的字节数（即透传客户端的总量）。
 type teeWriter struct {
-	dst  io.Writer
-	file io.Writer
+	dst   io.Writer
+	file  io.Writer
+	count int64
 }
 
 func (t *teeWriter) Write(p []byte) (int, error) {
@@ -215,6 +217,7 @@ func (t *teeWriter) Write(p []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
+	t.count += int64(n)
 	if t.file != nil {
 		if _, ferr := t.file.Write(p[:n]); ferr != nil {
 			t.file = nil

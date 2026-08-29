@@ -12,6 +12,7 @@ import (
 
 	"docker-mirror-proxy/internal/cache"
 	"docker-mirror-proxy/internal/config"
+	"docker-mirror-proxy/internal/metrics"
 	"docker-mirror-proxy/internal/registry"
 	"docker-mirror-proxy/internal/version"
 )
@@ -35,7 +36,10 @@ func main() {
 	}
 
 	c := cache.New(cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.MaxSizeMB)
-	proxy := registry.NewProxy(cfg, c)
+	m := metrics.New()
+	m.SetBuildInfo(version.Version)
+
+	proxy := registry.NewProxy(cfg, c, m)
 
 	mux := http.NewServeMux()
 	mux.Handle("/v2", proxy)
@@ -44,6 +48,9 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	if cfg.Server.Metrics.Enabled && cfg.Server.Metrics.Path != "" {
+		mux.Handle(cfg.Server.Metrics.Path, m.Handler())
+	}
 
 	srv := &http.Server{
 		Addr:         cfg.Server.Listen,

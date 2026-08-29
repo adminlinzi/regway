@@ -8,9 +8,11 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"docker-mirror-proxy/internal/cache"
 	"docker-mirror-proxy/internal/config"
+	"docker-mirror-proxy/internal/metrics"
 )
 
 // Proxy 是 Registry V2 pull-through 代理的核心处理器。
@@ -18,16 +20,18 @@ type Proxy struct {
 	router      *Router
 	cache       *cache.Cache
 	cfg         *config.Config
+	m           *metrics.Metrics
 	allowIPs    []net.IP
 	allowCIDRs  []*net.IPNet
 }
 
 // NewProxy 创建代理处理器。
-func NewProxy(cfg *config.Config, c *cache.Cache) *Proxy {
+func NewProxy(cfg *config.Config, c *cache.Cache, m *metrics.Metrics) *Proxy {
 	p := &Proxy{
 		router: NewRouter(cfg.Upstreams),
 		cache:  c,
 		cfg:    cfg,
+		m:      m,
 	}
 	for _, s := range cfg.Allowlist {
 		if strings.Contains(s, "/") {
@@ -56,6 +60,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p.m.IncActive()
+	defer p.m.DecActive()
+
 	path := r.URL.Path
 	if path == "/v2" || path == "/v2/" {
 		// 基础 ping
@@ -83,6 +90,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) {
 	up, upRepo := p.router.Resolve(repo)
+	p.m.IncPull(up.Name, "tags")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/tags/list?%s", up.Registry, upRepo, r.URL.RawQuery)
 	p.proxyPass(w, r, up, upstreamURL)
 }
@@ -92,6 +100,8 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 	// HEAD 直接透传（无需缓存）
 	if r.Method == http.MethodHead {
+		p.m.IncPull(up.Name, "manifest")
+		p.m.IncCacheMiss()
 		upstreamURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s?%s", up.Registry, upRepo, ref, r.URL.RawQuery)
 		p.proxyPass(w, r, up, upstreamURL)
 		return
@@ -106,10 +116,13 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
+			p.m.IncPull(up.Name, "manifest")
+			p.m.IncCacheHit()
 			return
 		}
 	}
 
+	p.m.IncPull(up.Name, "manifest")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s?%s", up.Registry, upRepo, ref, r.URL.RawQuery)
 	req, err := http.NewRequest(r.Method, upstreamURL, nil)
 	if err != nil {
@@ -120,8 +133,9 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 	req.Header.Del("Host")
 	req.Header.Del("Accept-Encoding") // 避免压缩导致 digest 不一致
 
-	resp, err := up.Do(req)
+	resp, err := p.doUpstream(up, req)
 	if err != nil {
+		p.m.IncError("manifest")
 		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -136,6 +150,7 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
+		p.m.IncError("manifest")
 		http.Error(w, "读取 manifest 失败: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -153,6 +168,7 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 	if p.cache.Enabled() && len(body) > 0 {
 		p.cache.PutManifest(cacheKey, body, headers, p.cfg.Cache.ManifestTTLMin)
+		p.m.IncCacheMiss()
 	}
 }
 
@@ -162,11 +178,14 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 	// HEAD：优先命中缓存
 	if r.Method == http.MethodHead && p.cache.Enabled() {
 		if path, ok := p.cache.HasBlob(digest); ok {
+			p.m.IncPull(up.Name, "blob")
+			p.m.IncCacheHit()
 			p.serveBlobFromCache(w, r, digest, path)
 			return
 		}
 	}
 
+	p.m.IncPull(up.Name, "blob")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/blobs/%s", up.Registry, upRepo, digest)
 	req, err := http.NewRequest(r.Method, upstreamURL, nil)
 	if err != nil {
@@ -177,8 +196,9 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 	req.Header.Del("Host")
 	req.Header.Del("Accept-Encoding")
 
-	resp, err := up.Do(req)
+	resp, err := p.doUpstream(up, req)
 	if err != nil {
+		p.m.IncError("blob")
 		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -203,14 +223,29 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 	}
 
 	if p.cache.Enabled() {
-		if err := p.cache.PutBlobStream(digest, resp.Body, w); err != nil {
+		n, err := p.cache.PutBlobStream(digest, resp.Body, w)
+		if err != nil {
+			p.m.IncError("cache_write")
 			http.Error(w, "缓存写入失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		p.m.IncCacheMiss()
+		p.m.AddCacheBytes(n)
 		p.cache.BumpAccess(digest)
 	} else {
 		_, _ = io.Copy(w, resp.Body)
+		p.m.IncCacheMiss()
 	}
+}
+
+// doUpstream 发起上游请求并记录耗时指标。
+func (p *Proxy) doUpstream(up *Upstream, req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := up.Do(req)
+	if err == nil {
+		p.m.ObserveUpstream(up.Name, time.Since(start))
+	}
+	return resp, err
 }
 
 // proxyPass 透传上游响应（用于 tags list 及 HEAD）。
@@ -224,8 +259,9 @@ func (p *Proxy) proxyPass(w http.ResponseWriter, r *http.Request, up *Upstream, 
 	req.Header.Del("Host")
 	req.Header.Del("Accept-Encoding")
 
-	resp, err := up.Do(req)
+	resp, err := p.doUpstream(up, req)
 	if err != nil {
+		p.m.IncError("proxy")
 		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
 		return
 	}
