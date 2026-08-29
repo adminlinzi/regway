@@ -1,0 +1,32 @@
+# docker-mirror-proxy 配置示例
+# 复制为 config.yaml 后按需修改；全部字段均可省略（使用内置默认值）。
+
+server:
+  listen: ":8080"          # 监听地址，容器内需监听 0.0.0.0
+  tls:
+    enabled: false         # 是否启用 HTTPS
+    cert_file: ""          # 证书路径（启用 HTTPS 时必填）
+    key_file: ""           # 私钥路径（启用 HTTPS 时必填）
+
+cache:
+  enabled: true            # 是否启用本地磁盘缓存
+  dir: "./cache"           # 缓存目录
+  max_size_mb: 10240       # 缓存上限(MB)，超出后按 LRU(最近最少访问)淘汰
+  manifest_ttl_minutes: 60 # manifest 缓存有效期(分钟)，tag 会移动故需 TTL
+
+# 上游仓库（可选）。
+# 不填则使用内置默认列表：
+#   docker.io / registry.k8s.io / k8s.gcr.io / gcr.io /
+#   ghcr.io / quay.io / mcr.microsoft.com / public.ecr.aws
+# 可在下方追加私有 / 自定义上游；name 即镜像名中的「注册域」部分，
+# registry 为实际 API 主机。同名条目会覆盖默认值。
+upstreams:
+  # - name: "registry.example.com"
+  #   registry: "registry.example.com"
+
+# 访问控制（可选）。
+# 留空 = 允许所有人访问（注意公网带宽盗用风险）。
+# 填写后仅允许列表内的 IP 或 CIDR 访问：
+allowlist:
+  # - "203.0.113.10"
+  # - "10.0.0.0/8"

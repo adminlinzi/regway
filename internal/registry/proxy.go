@@ -1,0 +1,325 @@
+package registry
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+
+	"docker-mirror-proxy/internal/cache"
+	"docker-mirror-proxy/internal/config"
+)
+
+// Proxy 是 Registry V2 pull-through 代理的核心处理器。
+type Proxy struct {
+	router      *Router
+	cache       *cache.Cache
+	cfg         *config.Config
+	allowIPs    []net.IP
+	allowCIDRs  []*net.IPNet
+}
+
+// NewProxy 创建代理处理器。
+func NewProxy(cfg *config.Config, c *cache.Cache) *Proxy {
+	p := &Proxy{
+		router: NewRouter(cfg.Upstreams),
+		cache:  c,
+		cfg:    cfg,
+	}
+	for _, s := range cfg.Allowlist {
+		if strings.Contains(s, "/") {
+			if _, ipnet, err := net.ParseCIDR(s); err == nil {
+				p.allowCIDRs = append(p.allowCIDRs, ipnet)
+				continue
+			}
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			p.allowIPs = append(p.allowIPs, ip)
+		}
+	}
+	return p
+}
+
+var (
+	reTags     = regexp.MustCompile(`^/v2/(.+)/tags/list$`)
+	reManifest = regexp.MustCompile(`^/v2/(.+)/manifests/(.+)$`)
+	reBlob     = regexp.MustCompile(`^/v2/(.+)/blobs/(.+)$`)
+)
+
+// ServeHTTP 实现 http.Handler。
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !p.allowed(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	path := r.URL.Path
+	if path == "/v2" || path == "/v2/" {
+		// 基础 ping
+		w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	if m := reTags.FindStringSubmatch(path); m != nil {
+		p.handleTags(w, r, m[1])
+		return
+	}
+	if m := reManifest.FindStringSubmatch(path); m != nil {
+		p.handleManifest(w, r, m[1], m[2])
+		return
+	}
+	if m := reBlob.FindStringSubmatch(path); m != nil {
+		p.handleBlob(w, r, m[1], m[2])
+		return
+	}
+	http.Error(w, "not found", http.StatusNotFound)
+}
+
+// ---- 各类请求处理 ----
+
+func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) {
+	up, upRepo := p.router.Resolve(repo)
+	upstreamURL := fmt.Sprintf("https://%s/v2/%s/tags/list?%s", up.Registry, upRepo, r.URL.RawQuery)
+	p.proxyPass(w, r, up, upstreamURL)
+}
+
+func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref string) {
+	up, upRepo := p.router.Resolve(repo)
+
+	// HEAD 直接透传（无需缓存）
+	if r.Method == http.MethodHead {
+		upstreamURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s?%s", up.Registry, upRepo, ref, r.URL.RawQuery)
+		p.proxyPass(w, r, up, upstreamURL)
+		return
+	}
+
+	cacheKey := up.Name + "/" + upRepo + ":" + ref
+	if p.cache.Enabled() {
+		if data, headers, ok := p.cache.GetManifest(cacheKey); ok {
+			for k, v := range headers {
+				w.Header().Set(k, v)
+			}
+			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
+	}
+
+	upstreamURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s?%s", up.Registry, upRepo, ref, r.URL.RawQuery)
+	req, err := http.NewRequest(r.Method, upstreamURL, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	copyHeader(req.Header, r.Header)
+	req.Header.Del("Host")
+	req.Header.Del("Accept-Encoding") // 避免压缩导致 digest 不一致
+
+	resp, err := up.Do(req)
+	if err != nil {
+		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		copyHeader(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		http.Error(w, "读取 manifest 失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	headers := map[string]string{}
+	for _, k := range []string{"Content-Type", "Docker-Content-Digest", "Etag"} {
+		if v := resp.Header.Get(k); v != "" {
+			headers[k] = v
+			w.Header().Set(k, v)
+		}
+	}
+	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+
+	if p.cache.Enabled() && len(body) > 0 {
+		p.cache.PutManifest(cacheKey, body, headers, p.cfg.Cache.ManifestTTLMin)
+	}
+}
+
+func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest string) {
+	up, upRepo := p.router.Resolve(repo)
+
+	// HEAD：优先命中缓存
+	if r.Method == http.MethodHead && p.cache.Enabled() {
+		if path, ok := p.cache.HasBlob(digest); ok {
+			p.serveBlobFromCache(w, r, digest, path)
+			return
+		}
+	}
+
+	upstreamURL := fmt.Sprintf("https://%s/v2/%s/blobs/%s", up.Registry, upRepo, digest)
+	req, err := http.NewRequest(r.Method, upstreamURL, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	copyHeader(req.Header, r.Header)
+	req.Header.Del("Host")
+	req.Header.Del("Accept-Encoding")
+
+	resp, err := up.Do(req)
+	if err != nil {
+		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		copyHeader(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+
+	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+	w.Header().Set("Docker-Content-Digest", digest)
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(resp.StatusCode)
+
+	if r.Method == http.MethodHead {
+		return
+	}
+
+	if p.cache.Enabled() {
+		if err := p.cache.PutBlobStream(digest, resp.Body, w); err != nil {
+			http.Error(w, "缓存写入失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		p.cache.BumpAccess(digest)
+	} else {
+		_, _ = io.Copy(w, resp.Body)
+	}
+}
+
+// proxyPass 透传上游响应（用于 tags list 及 HEAD）。
+func (p *Proxy) proxyPass(w http.ResponseWriter, r *http.Request, up *Upstream, upstreamURL string) {
+	req, err := http.NewRequest(r.Method, upstreamURL, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	copyHeader(req.Header, r.Header)
+	req.Header.Del("Host")
+	req.Header.Del("Accept-Encoding")
+
+	resp, err := up.Do(req)
+	if err != nil {
+		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	copyHeader(w.Header(), resp.Header)
+	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+func (p *Proxy) serveBlobFromCache(w http.ResponseWriter, r *http.Request, digest, path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+	w.Header().Set("Docker-Content-Digest", digest)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprint(fi.Size()))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.Copy(w, f)
+	p.cache.BumpAccess(digest)
+}
+
+// ---- 工具函数 ----
+
+func (p *Proxy) allowed(r *http.Request) bool {
+	if len(p.allowIPs) == 0 && len(p.allowCIDRs) == 0 {
+		return true
+	}
+	ip := clientIP(r)
+	if ip == nil {
+		return false
+	}
+	for _, a := range p.allowIPs {
+		if a.Equal(ip) {
+			return true
+		}
+	}
+	for _, n := range p.allowCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func clientIP(r *http.Request) net.IP {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if ip := net.ParseIP(strings.TrimSpace(strings.Split(xff, ",")[0])); ip != nil {
+			return ip
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		if ip := net.ParseIP(strings.TrimSpace(xri)); ip != nil {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return net.ParseIP(host)
+}
+
+// copyHeader 复制响应头，跳过 hop-by-hop 头。
+func copyHeader(dst, src http.Header) {
+	hop := map[string]bool{
+		"Connection":          true,
+		"Keep-Alive":          true,
+		"Proxy-Authenticate":  true,
+		"Proxy-Authorization": true,
+		"Te":                  true,
+		"Trailer":             true,
+		"Transfer-Encoding":   true,
+		"Upgrade":             true,
+	}
+	for k, vv := range src {
+		if hop[k] {
+			continue
+		}
+		for _, v := range vv {
+			dst.Add(k, v)
+		}
+	}
+}

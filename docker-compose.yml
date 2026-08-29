@@ -1,0 +1,30 @@
+# docker-mirror-proxy 一键部署
+# 用法：
+#   1) 把 config.example.yaml 复制为 config.yaml（可选，不配也能跑）
+#   2) docker compose up -d
+#   3) 国内服务器把 docker.io 镜像请求指向本机 EIP:8080
+#
+# 镜像默认从 GHCR 拉取；如需本地构建，取消 build 注释即可。
+services:
+  mirror:
+    image: ghcr.io/<your-org>/docker-mirror-proxy:latest
+    # build: .   # 需要本地构建时取消注释
+    container_name: docker-mirror-proxy
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      LISTEN: ":8080"
+      CACHE_DIR: "/cache"
+      CACHE_MAX_SIZE_MB: "10240"
+      # Docker Hub 账号（可选，提升匿名限额）。建议通过 .env 文件注入，不要写死在此。
+      # DOCKERHUB_USERNAME: "youruser"
+      # DOCKERHUB_PASSWORD: "yourtoken"
+    volumes:
+      - ./cache:/cache
+      - ./config.yaml:/etc/docker-mirror-proxy/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

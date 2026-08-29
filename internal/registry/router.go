@@ -1,0 +1,72 @@
+package registry
+
+import (
+	"strings"
+
+	"docker-mirror-proxy/internal/config"
+)
+
+// Router 负责把「镜像仓库路径」解析到具体的上游与上游仓库名。
+//
+// 路由规则（内嵌域名默认路由 + 配置可覆盖）：
+//   - 路径首个分段含 "." 或命中已配置上游  -> 视为注册域，其余为上游仓库名。
+//   - 否则视为 Docker Hub：单段补 "library/"，多段原样。
+type Router struct {
+	upstreams map[string]*Upstream // key: 注册域(name)
+	dockerHub *Upstream
+}
+
+// NewRouter 以内置默认列表打底，再用用户配置覆盖 / 追加。
+func NewRouter(cfgs []config.UpstreamConfig) *Router {
+	all := map[string]config.UpstreamConfig{}
+	for _, d := range config.DefaultUpstreams() {
+		all[d.Name] = d
+	}
+	for _, u := range cfgs {
+		all[u.Name] = u
+	}
+
+	r := &Router{upstreams: map[string]*Upstream{}}
+	for name, u := range all {
+		up := NewUpstream(u.Name, u.Registry, u.AuthUser, u.AuthPass)
+		r.upstreams[name] = up
+		if name == "docker.io" {
+			r.dockerHub = up
+		}
+	}
+	if r.dockerHub == nil {
+		r.dockerHub = r.upstreams["docker.io"]
+	}
+	return r
+}
+
+func (r *Router) lookup(host string) *Upstream {
+	if up, ok := r.upstreams[host]; ok {
+		return up
+	}
+	return nil
+}
+
+// Resolve 把仓库路径（/v2/ 之后部分）解析为上游与上游仓库名。
+func (r *Router) Resolve(repo string) (*Upstream, string) {
+	parts := strings.SplitN(repo, "/", 2)
+	first := parts[0]
+	rest := ""
+	if len(parts) > 1 {
+		rest = parts[1]
+	}
+
+	if strings.Contains(first, ".") {
+		if up := r.lookup(first); up != nil {
+			return up, rest
+		}
+		// 未知但含点的主机：best-effort 当作其自身注册域
+		return NewUpstream(first, first, "", ""), rest
+	}
+
+	// Docker Hub
+	if rest == "" {
+		return r.dockerHub, "library/" + first
+	}
+	return r.dockerHub, repo
+}

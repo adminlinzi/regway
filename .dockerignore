@@ -1,0 +1,7 @@
+cache/
+dist/
+.git/
+.env
+config.yaml
+*.md
+.github/
