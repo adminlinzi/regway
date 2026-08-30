@@ -186,7 +186,7 @@ docker pull 127.0.0.1:8080/busybox:1.38.0
 make build    # 编译二进制，输出 ./regway（注入版本信息）
 make test     # 运行全部单元测试
 make vet      # 静态检查
-make run      # go run . -config config.yaml
+make run      # go run . -config config.yaml（该文件可不存在：缺失时自动用内置默认值；也可改为指向 deploy/config.example.yaml）
 make tidy     # go mod tidy
 make docker   # 构建本地镜像 regway:<version>
 make clean    # 删除编译产物
@@ -400,7 +400,15 @@ du -sh ./cache
 容器运行的是**已构建的镜像**。改完代码必须重新构建：
 
 ```bash
-# 本地构建验证
+# 进入部署目录（compose 文件与 config.yaml 都在 deploy/ 下）
+cd deploy
+
+# ⚠️ 构建/启动前必须保证 config.yaml 已存在：
+#    cp config.example.yaml config.yaml
+#    否则 Docker 会把缺失的文件挂载点创建成目录，导致
+#    "read /etc/regway/config.yaml: is a directory" 启动失败。
+
+# 本地构建并启动（--build 重新构建镜像以纳入代码改动）
 docker compose up -d --build
 
 # 或走 GitHub Actions：提交代码 → 打新 tag → 拉取新镜像

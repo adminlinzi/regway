@@ -103,19 +103,23 @@ regway 通过在海外云主机上运行一个 Registry V2 协议的**拉取代�
 git clone https://github.com/<your-org>/regway.git
 cd regway/deploy
 
-# 2. 修改镜像地址（关键）
+# 2. 复制配置文件（必须，否则 Docker 会把它创建成目录）
+cp config.example.yaml config.yaml
+#    可按需编辑：nano config.yaml（端口、缓存大小、白名单等）
+
+# 3. 修改镜像地址（关键）
 #    编辑当前目录下的 docker-compose.yml（位于 deploy/），把占位镜像改成你自己仓库构建成功的镜像：
 #      image: ghcr.io/<你的GitHub用户名或组织>/regway:latest
 #    未替换会导致 docker compose up -d 报找不到镜像。
 
-# 3. 启动
+# 4. 启动
 docker compose up -d
 
-# 4. 健康检查
+# 5. 健康检查
 curl http://localhost:8080/healthz   # 期望输出 ok
 ```
 
-服务端启动完成。默认即为 HTTP 模式，无需额外配置。
+服务端启动完成。默认即为 HTTP 模式；`config.yaml` 已由示例复制，即使不编辑也能用内置默认值启动。
 
 ### 2.2 用户侧配置使用（国内服务器）
 

@@ -15,6 +15,10 @@
 
 文件不存在时，使用全部内置默认值（零配置即可运行，默认是 HTTP 模式监听 `:8080`）。
 
+> **⚠️ Docker Compose 部署的特例**：本文档提供的 `deploy/docker-compose.yml` 把宿主机的 `./config.yaml` 以只读方式挂载进容器（`./config.yaml:/etc/regway/config.yaml:ro`）。**若该文件在宿主机上不存在，Docker 会自动把它创建成一个目录**，于是容器内读到的 `/etc/regway/config.yaml` 是一个目录而非文件，服务启动会报 `read /etc/regway/config.yaml: is a directory` 并无法加载任何配置。
+>
+> 因此 **Docker Compose 部署前必须先创建该文件**：`cp config.example.yaml config.yaml`（即使保持示例默认、不改动任何字段，也要让文件存在）。二进制直跑或 systemd 部署则无此限制——文件不存在时会自动回退到内置默认值。
+
 ---
 
 ## 2. 字段详解
@@ -179,6 +183,12 @@ ratelimit:
 
 ### 3.1 完整 `config.yaml`
 
+> **部署前必做**：先把示例复制为正式配置（Docker Compose 模式这一步是强制的，原因见 §1）：
+> ```bash
+> cp config.example.yaml config.yaml
+> ```
+> 下方内容即 `config.yaml` 应包含的字段；你可以直接沿用示例文件，按需在 `allowlist`、端口、缓存上限等处微调。
+
 ```yaml
 server:
   listen: ":8080"          # 监听 8080，容器内与宿主机端口映射 8080:8080
@@ -263,6 +273,8 @@ allowlist:
 3. 安全组放行 HTTPS 端口（示例用 `8443`）。
 
 ### 4.2 完整 `config.yaml`
+
+> **部署前必做**：同 §3.1，先 `cp config.example.yaml config.yaml` 确保文件存在（Docker Compose 模式强制），再按需填入域名证书路径与白名单。
 
 ```yaml
 server:

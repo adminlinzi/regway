@@ -39,18 +39,24 @@ regway 是一个部署在**海外云主机**上的容器镜像**拉取加速（p
 
 > 前置：海外主机已安装 Docker 与 Docker Compose v2，安全组放行 `8080/TCP`。
 
-### 步骤 1：取代码并改镜像地址
+### 步骤 1：取代码、复制配置并改镜像地址
 
 ```bash
 git clone https://github.com/<你的仓库>/regway.git
 cd regway/deploy
+
+# 复制配置文件（Docker Compose 部署必须）
+cp config.example.yaml config.yaml
+# 可按需编辑：nano config.yaml
 ```
 
-编辑 `deploy/docker-compose.yml`（位于 deploy/ 目录），把 `image:` 行的占位镜像地址改成你自己的（否则 `docker compose up` 会报找不到镜像）：
+编辑 `docker-compose.yml`，把 `image:` 行的占位镜像地址改成你自己的（否则 `docker compose up` 会报找不到镜像）：
 
 ```yaml
     image: ghcr.io/<你的GitHub用户名或组织>/regway:latest
 ```
+
+> ⚠️ **必须先执行 `cp config.example.yaml config.yaml`**。`docker-compose.yml` 通过 volumes 挂载 `./config.yaml:/etc/regway/config.yaml:ro`；若宿主机该文件不存在，Docker 会把它**创建成一个目录**，导致容器内读取 `/etc/regway/config.yaml` 时报 `is a directory` 而启动失败。
 
 ### 步骤 2：启动
 
@@ -124,12 +130,26 @@ ACCESS HEAD /v2/library/busybox/manifests/1.38.0 ...
 无论哪种方式，都可能用到以下文件（仓库内已提供）：
 
 - `regway` 二进制 或 `ghcr.io/<你的仓库>/regway:latest` 镜像
-- `config.yaml`（可选，由 `deploy/config.example.yaml` 复制而来）
+- `config.yaml`（**Docker Compose 部署时必须存在**，由 `config.example.yaml` 复制而来；二进制 + systemd 部署时可选）
 - `deploy/regway.service`（二进制部署用 systemd unit）
 - `deploy/docker-compose.yml`（容器部署用编排文件）
 - `deploy/.env.example`（部署环境变量模板，可选）
 - `examples/containerd/setup.sh`（containerd 节点一键配置脚本，可选）
 - TLS 证书文件（仅 HTTPS 模式）
+
+### 3.4 部署文件作用说明
+
+| 文件 | 用途 | 是否必须 | 说明 |
+| --- | --- | --- | --- |
+| `docker-compose.yml` | 容器编排 | Docker Compose 部署时必须 | 定义镜像、端口、卷、环境变量、健康检查。**部署前必须把 `image:` 占位符换成你自己仓库构建成功的镜像**。 |
+| `config.yaml` | 服务主配置 | Docker Compose 部署时必须存在（可为默认） | 由 `config.example.yaml` 复制而来，控制监听端口、缓存模式、上游、白名单、限流、TLS、admin 端口等。二进制部署时可选。 |
+| `config.example.yaml` | 配置模板 | 否 | 参考模板，所有字段均有注释；不要直接挂载此文件，应复制为 `config.yaml` 后按需编辑。 |
+| `.env` / `.env.example` | 环境变量 / secrets | 可选但推荐 | Docker Compose 会自动读取同目录 `.env`；用于注入 Docker Hub 凭证、S3 凭证等敏感项，避免写进 `config.yaml` 或 compose 文件。 |
+| `regway.service` | systemd unit | 二进制 + systemd 部署时必须 | 定义服务启动、重启策略、环境变量；复制到 `/etc/systemd/system/` 后 `systemctl enable --now regway`。 |
+| `cache/` | 缓存数据目录 | 运行后自动创建 | disk 模式下存放 blob/manifest；挂载到容器 `/cache`，建议挂大容量云盘。 |
+| `examples/containerd/setup.sh` | containerd 节点配置辅助 | 可选 | 为国内 K8s/containerd 节点一键生成 8 个上游的 `hosts.toml`。 |
+
+> **关键顺序**：容器部署时，务必先 `cp config.example.yaml config.yaml`（并编辑 `docker-compose.yml` 的 image 占位符），再执行 `docker compose up -d`。否则 Docker 会因 volume 挂载把缺失的 `config.yaml` 创建成目录，导致服务无法读取配置。
 
 ---
 
@@ -318,7 +338,7 @@ cache:
 | --- | --- | --- |
 | 监听地址 | `server.listen` 或环境变量 `LISTEN` | `deploy/docker-compose.yml` 的 `environment.LISTEN` |
 | 缓存目录 | `cache.dir`，建议 `/var/cache/regway` | 卷挂载 `./cache:/cache`，对应 `CACHE_DIR=/cache` |
-| 配置文件 | 放 `/etc/regway/config.yaml`，`CONFIG_FILE` 指定 | 卷挂载 `./config.yaml:/etc/regway/config.yaml:ro` |
+| 配置文件 | 放 `/etc/regway/config.yaml`，`CONFIG_FILE` 指定 | 卷挂载 `./config.yaml:/etc/regway/config.yaml:ro`；**启动前必须存在该文件**，否则 Docker 会创建为目录 |
 | TLS 证书 | 直接放服务器路径 | 需额外卷挂载证书目录 |
 | 日志 | `journalctl -u regway -f` | `docker compose logs -f` |
 
@@ -590,6 +610,7 @@ scrape_configs:
 | K8s 节点仍走直连 | 检查 `hosts.toml` 路径、`<registry>/hosts.toml`、`capabilities = ["pull"]`；重启 containerd |
 | 拉取私有仓库失败 | 在代理 `upstreams` 追加该上游，并用 `DMP_AUTH_<NAME>_USER/PASS` 注入凭证 |
 | 缓存撑满磁盘 | 调大 `cache.max_size_mb` 或挂载更大云盘到缓存目录 |
+| `read /etc/regway/config.yaml: is a directory` | **Docker 把缺失的 `config.yaml` 挂载源创建成了目录**。解决：`cp config.example.yaml config.yaml` 创建真正的文件后 `docker compose up -d`，再 `docker compose logs` 确认已正常加载 `config=/etc/regway/config.yaml`（详见 §二 步骤 1 与 §3.4）。若之前已生成了目录，先 `rmdir config.yaml` 再复制文件 |
 | 服务侧看不到拉取日志 | 默认 `server.log_access=true`；容器执行 `docker compose logs -f`，二进制执行 `journalctl -u regway -f` |
 
 ### 7.3 容量与运维

@@ -2,7 +2,9 @@
 # 本文件位于 deploy/ 目录，请在 deploy/ 下执行 docker compose 命令（cd deploy）。
 # 用法：
 #   1) 进入 deploy/ 目录：cd deploy
-#   2) 把 config.example.yaml 复制为 config.yaml（可选，不配也能跑）
+#   2) 把 config.example.yaml 复制为 config.yaml（必须：因 volumes 挂载了 ./config.yaml，
+#      若该文件不存在 Docker 会把它创建成目录，导致服务读取配置失败并报
+#      "read /etc/regway/config.yaml: is a directory"。即使保持默认空配置，也要让文件存在。）
 #   3) docker compose up -d
 #   4) 国内服务器把 docker.io 镜像请求指向本机 EIP:8080
 #
