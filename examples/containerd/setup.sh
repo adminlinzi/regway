@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 为各主流上游一次性生成 containerd hosts.toml，
-# 把镜像拉取请求指向 docker-mirror-proxy（K8s 节点加速）。
+# 把镜像拉取请求指向 regway（K8s 节点加速）。
 #
 # 用法:
 #   ./setup.sh <代理地址>

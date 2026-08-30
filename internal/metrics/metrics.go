@@ -1,4 +1,4 @@
-// Package metrics 提供 docker-mirror-proxy 的 Prometheus 指标收集与暴露。
+// Package metrics 提供 regway 的 Prometheus 指标收集与暴露。
 //
 // 为保持零外部依赖（不引入 prometheus/client_golang 等），本包直接生成
 // Prometheus 文本格式（text exposition format，version 0.0.4）。

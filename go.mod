@@ -1,4 +1,4 @@
-module docker-mirror-proxy
+module regway
 
 go 1.23
 

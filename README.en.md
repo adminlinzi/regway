@@ -1,4 +1,4 @@
-# docker-mirror-proxy
+# regway
 
 A container image pull-through proxy deployed on an **overseas cloud host**, so that **servers in mainland China** can pull images from Docker Hub, Kubernetes, GitHub, Quay and other overseas registries at high speed — without a proxy/VPN.
 
@@ -14,8 +14,8 @@ A container image pull-through proxy deployed on an **overseas cloud host**, so 
 ## Quick start (overseas host)
 
 ```bash
-git clone https://github.com/<your-org>/docker-mirror-proxy.git
-cd docker-mirror-proxy
+git clone https://github.com/<your-org>/regway.git
+cd regway
 cp config.example.yaml config.yaml
 docker compose up -d
 curl http://localhost:8080/healthz   # -> ok

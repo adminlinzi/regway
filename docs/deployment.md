@@ -13,8 +13,8 @@
 ### 2. 启动
 
 ```bash
-git clone https://github.com/<your-org>/docker-mirror-proxy.git
-cd docker-mirror-proxy
+git clone https://github.com/<your-org>/regway.git
+cd regway
 cp config.example.yaml config.yaml   # 可选
 docker compose up -d
 ```
@@ -45,8 +45,8 @@ server:
   listen: ":8443"
   tls:
     enabled: true
-    cert_file: "/etc/docker-mirror-proxy/fullchain.pem"
-    key_file: "/etc/docker-mirror-proxy/privkey.pem"
+    cert_file: "/etc/regway/fullchain.pem"
+    key_file: "/etc/regway/privkey.pem"
 ```
 
 4. 挂载证书并调整 `docker-compose.yml` 端口映射（`8443:8443`），重启。
@@ -56,33 +56,33 @@ server:
 
 ## 三、systemd 部署（不使用 compose）
 
-若希望以二进制直接运行，仓库已提供开箱即用的 unit 文件 `deploy/docker-mirror-proxy.service`，可直接复制使用（含 `RestartSec`、`CACHE_DIR` 等生产建议）：
+若希望以二进制直接运行，仓库已提供开箱即用的 unit 文件 `deploy/regway.service`，可直接复制使用（含 `RestartSec`、`CACHE_DIR` 等生产建议）：
 
 ```bash
-# 下载 release 中的 docker-mirror-proxy-linux-amd64
-sudo mv docker-mirror-proxy-linux-amd64 /usr/local/bin/docker-mirror-proxy
-sudo chmod +x /usr/local/bin/docker-mirror-proxy
+# 下载 release 中的 regway-linux-amd64
+sudo mv regway-linux-amd64 /usr/local/bin/regway
+sudo chmod +x /usr/local/bin/regway
 
 # 复制随仓库提供的 systemd unit（按需调整 Environment）
-sudo cp deploy/docker-mirror-proxy.service /etc/systemd/system/
-sudo mkdir -p /var/cache/docker-mirror-proxy
+sudo cp deploy/regway.service /etc/systemd/system/
+sudo mkdir -p /var/cache/regway
 sudo systemctl daemon-reload
-sudo systemctl enable --now docker-mirror-proxy
+sudo systemctl enable --now regway
 ```
 
 也可手写下述最小 unit（功能相同，仅缺 `RestartSec` 等加固项）：
 
 ```bash
-sudo tee /etc/systemd/system/docker-mirror-proxy.service > /dev/null <<'EOF'
+sudo tee /etc/systemd/system/regway.service > /dev/null <<'EOF'
 [Unit]
-Description=docker-mirror-proxy
+Description=regway
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/docker-mirror-proxy
+ExecStart=/usr/local/bin/regway
 Restart=on-failure
 Environment=LISTEN=:8080
-Environment=CACHE_DIR=/var/cache/docker-mirror-proxy
+Environment=CACHE_DIR=/var/cache/regway
 # Environment=DOCKERHUB_USERNAME=...
 # Environment=DOCKERHUB_PASSWORD=...
 
@@ -90,20 +90,20 @@ Environment=CACHE_DIR=/var/cache/docker-mirror-proxy
 WantedBy=multi-user.target
 EOF
 
-sudo mkdir -p /var/cache/docker-mirror-proxy
+sudo mkdir -p /var/cache/regway
 sudo systemctl daemon-reload
-sudo systemctl enable --now docker-mirror-proxy
+sudo systemctl enable --now regway
 ```
 
 ## 四、GitHub 发布流程
 
 项目已内置 `.github/workflows/release.yml`，实现「打 tag 自动发布」：
 
-1. 在 GitHub 上 **Fork / 创建仓库**（建议名 `docker-mirror-proxy`）。
+1. 在 GitHub 上 **Fork / 创建仓库**（建议名 `regway`）。
 2. 推送代码：
 
 ```bash
-git remote add origin git@github.com:<your-org>/docker-mirror-proxy.git
+git remote add origin git@github.com:<your-org>/regway.git
 git push -u origin master
 ```
 
@@ -116,7 +116,7 @@ git push origin v1.0.0
 
 4. Actions 自动完成：
    - 构建 `linux/amd64` + `linux/arm64` 二进制，作为 Release 资产；
-   - 构建多架构镜像推送到 `ghcr.io/<org>/docker-mirror-proxy:latest` 与 `:v1.0.0`；
+   - 构建多架构镜像推送到 `ghcr.io/<org>/regway:latest` 与 `:v1.0.0`；
    - 创建正式 Release，二进制资产附加上，并自动生成 release notes。
 5. 首次推送镜像到 GHCR 需确保仓库的 **Actions 权限**允许 `packages: write`（workflow 已声明）。
 
@@ -151,7 +151,7 @@ Prometheus 抓取配置示例：
 
 ```yaml
 scrape_configs:
-  - job_name: docker-mirror-proxy
+  - job_name: regway
     metrics_path: /metrics
     static_configs:
       - targets: ["<EIP>:8080"]

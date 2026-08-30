@@ -1,4 +1,4 @@
-# docker-mirror-proxy
+# regway
 
 一个部署在**海外云主机**上的容器镜像代理加速服务，让**国内服务器**无需科学上网即可高速拉取 Docker Hub、Kubernetes、GitHub、Quay 等海外镜像仓库的镜像。
 
@@ -29,7 +29,7 @@
 ## 二、工作原理
 
 ```
-国内 docker daemon ──HTTP──▶  海外 docker-mirror-proxy  ──HTTPS──▶  上游仓库
+国内 docker daemon ──HTTP──▶  海外 regway  ──HTTPS──▶  上游仓库
    docker pull EIP/mysql:8.0        (本服务)                         (Docker Hub 等)
                                   ├─ 解析路由: mysql → docker.io/library/mysql
                                   ├─ 代持上游 Token 鉴权
@@ -50,8 +50,8 @@
 
 ```bash
 # 1. 取代码
-git clone https://github.com/<your-org>/docker-mirror-proxy.git
-cd docker-mirror-proxy
+git clone https://github.com/<your-org>/regway.git
+cd regway
 
 # 2.（可选）准备配置
 cp config.example.yaml config.yaml
@@ -209,18 +209,18 @@ EOF
 项目提供 `Makefile` 统一管理构建、测试、打包：
 
 ```bash
-make build   # 编译二进制（注入版本/Commit/Date，输出 ./docker-mirror-proxy）
+make build   # 编译二进制（注入版本/Commit/Date，输出 ./regway）
 make test    # 运行全部单元测试（go test ./...）
 make vet     # 静态检查（go vet ./...）
 make run     # 以 config.yaml 直接运行
-make docker  # 构建本地镜像 docker-mirror-proxy:<version>
+make docker  # 构建本地镜像 regway:<version>
 make clean   # 删除编译产物
 ```
 
 - 本地运行：`go run . -config config.yaml`
 - 单元测试：`go test ./...`
 - 打 tag 发布：`git tag v1.0.0 && git push origin v1.0.0`
-  - Actions 自动构建 `linux/amd64` + `linux/arm64` 镜像推送到 `ghcr.io/<org>/docker-mirror-proxy`；
+  - Actions 自动构建 `linux/amd64` + `linux/arm64` 镜像推送到 `ghcr.io/<org>/regway`；
   - 同时产出二进制 release 资产并自动生成 release notes；
   - 二进制与镜像 tag 均对齐 `v1.0.0`。
 

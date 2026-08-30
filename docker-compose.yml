@@ -1,4 +1,4 @@
-# docker-mirror-proxy 一键部署
+# regway 一键部署
 # 用法：
 #   1) 把 config.example.yaml 复制为 config.yaml（可选，不配也能跑）
 #   2) docker compose up -d
@@ -7,9 +7,9 @@
 # 镜像默认从 GHCR 拉取；如需本地构建，取消 build 注释即可。
 services:
   mirror:
-    image: ghcr.io/<your-org>/docker-mirror-proxy:latest
+    image: ghcr.io/<your-org>/regway:latest
     # build: .   # 需要本地构建时取消注释
-    container_name: docker-mirror-proxy
+    container_name: regway
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -22,7 +22,7 @@ services:
       # DOCKERHUB_PASSWORD: "yourtoken"
     volumes:
       - ./cache:/cache
-      - ./config.yaml:/etc/docker-mirror-proxy/config.yaml:ro
+      - ./config.yaml:/etc/regway/config.yaml:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/healthz"]
       interval: 30s

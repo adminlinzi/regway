@@ -5,9 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"docker-mirror-proxy/internal/cache"
-	"docker-mirror-proxy/internal/config"
-	"docker-mirror-proxy/internal/metrics"
+	"regway/internal/cache"
+	"regway/internal/config"
+	"regway/internal/metrics"
 )
 
 func TestPathRegex(t *testing.T) {

@@ -13,13 +13,13 @@ ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags "-s -w -X docker-mirror-proxy/internal/version.Version=${VERSION} -X docker-mirror-proxy/internal/version.Commit=${COMMIT} -X docker-mirror-proxy/internal/version.Date=${DATE}" \
-    -o /out/docker-mirror-proxy .
+    -ldflags "-s -w -X regway/internal/version.Version=${VERSION} -X regway/internal/version.Commit=${COMMIT} -X regway/internal/version.Date=${DATE}" \
+    -o /out/regway .
 
 FROM alpine:3.20
 RUN adduser -D -u 10001 dmp
-COPY --from=build /out/docker-mirror-proxy /usr/local/bin/docker-mirror-proxy
+COPY --from=build /out/regway /usr/local/bin/regway
 VOLUME ["/cache"]
 EXPOSE 8080
 USER dmp
-ENTRYPOINT ["docker-mirror-proxy"]
+ENTRYPOINT ["regway"]

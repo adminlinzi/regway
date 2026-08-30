@@ -3,7 +3,7 @@ package registry
 import (
 	"strings"
 
-	"docker-mirror-proxy/internal/config"
+	"regway/internal/config"
 )
 
 // Router 负责把「镜像仓库路径」解析到具体的上游与上游仓库名。

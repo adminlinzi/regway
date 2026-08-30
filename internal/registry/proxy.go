@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"docker-mirror-proxy/internal/cache"
-	"docker-mirror-proxy/internal/config"
-	"docker-mirror-proxy/internal/metrics"
+	"regway/internal/cache"
+	"regway/internal/config"
+	"regway/internal/metrics"
 )
 
 // Proxy 是 Registry V2 pull-through 代理的核心处理器。

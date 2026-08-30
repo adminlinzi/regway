@@ -3,7 +3,7 @@ package registry
 import (
 	"testing"
 
-	"docker-mirror-proxy/internal/config"
+	"regway/internal/config"
 )
 
 func TestResolve(t *testing.T) {

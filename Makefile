@@ -1,8 +1,8 @@
-# docker-mirror-proxy Makefile
+# regway Makefile
 # 常用开发 / 构建 / 发布命令。
 
-BINARY  := docker-mirror-proxy
-PKG     := docker-mirror-proxy
+BINARY  := regway
+PKG     := regway
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)

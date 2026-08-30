@@ -9,7 +9,7 @@
 1. 命令行 `-config <path>`
 2. 环境变量 `CONFIG_FILE`
 3. 当前目录 `./config.yaml`
-4. `/etc/docker-mirror-proxy/config.yaml`
+4. `/etc/regway/config.yaml`
 
 文件不存在时，使用全部内置默认值（零配置即可运行）。
 

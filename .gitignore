@@ -7,7 +7,7 @@ config.yaml
 # 本地 Go 工具链与构建产物（不入库）
 /go/
 go1.23.4.zip
-/docker-mirror-proxy
+/regway
 
 # 编辑器 / 系统
 .idea/

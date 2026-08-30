@@ -125,7 +125,7 @@ func (u *Upstream) getToken(ch *bearerChallenge) (string, error) {
 	if u.AuthUser != "" {
 		req.SetBasicAuth(u.AuthUser, u.AuthPass)
 	}
-	req.Header.Set("User-Agent", "docker-mirror-proxy")
+	req.Header.Set("User-Agent", "regway")
 
 	resp, err := u.client.Do(req)
 	if err != nil {

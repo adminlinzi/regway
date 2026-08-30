@@ -1,4 +1,4 @@
-// Package config 负责加载与解析 docker-mirror-proxy 的配置。
+// Package config 负责加载与解析 regway 的配置。
 //
 // 设计要点：
 //   - 配置以 YAML 为主，敏感项（如 Docker Hub 凭证）通过环境变量注入，避免写入文件。
@@ -85,7 +85,7 @@ func ResolvePath(flagPath string) string {
 	if v := os.Getenv("CONFIG_FILE"); v != "" {
 		return v
 	}
-	for _, p := range []string{"./config.yaml", "/etc/docker-mirror-proxy/config.yaml"} {
+	for _, p := range []string{"./config.yaml", "/etc/regway/config.yaml"} {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
