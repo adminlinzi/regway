@@ -15,11 +15,15 @@ regway 通过在海外云主机上运行一个 Registry V2 协议的**拉取代�
 | 多上游支持 | Docker Hub、registry.k8s.io、k8s.gcr.io、gcr.io、ghcr.io、quay.io、mcr.microsoft.com、public.ecr.aws，并可通过配置追加任意私有/自定义上游 |
 | 内嵌域名路由 | `EIP/k8s.gcr.io/pause` 自动识别为 k8s 上游；`EIP/busybox` 自动补 `library/` 视为 Docker Hub |
 | 云端终结鉴权 | 代理在海外完成上游 Bearer Token 握手（国内机访问不到 `auth.docker.io` 等 realm，必须由代理代持） |
+| 上游鉴权三态 | `token`（默认，Bearer 挑战自动换 token）/ `anonymous`（不带凭证）/ `basic`（HTTP Basic 私有仓库）；**客户端 `Authorization` 绝不透传**，仅用服务端自己的上游凭证（凭据隔离） |
 | Docker Hub 限额提升 | 可选注入 Docker Hub 账号/Token，规避匿名 100 次/6h/IP 限流 |
-| 本地磁盘缓存 | 镜像层(blob)按 digest 永久缓存，manifest 带 TTL，超出容量按 LRU 淘汰 |
+| **可切换缓存模式** | `off`（零磁盘纯流式）/ `disk`（本地磁盘，默认）/ `s3`（对象存储 S3 / MinIO / OSS / OBS，零依赖 AWS SigV4 签名）——按需应对「频繁拉取」与「仅拉一次」两类场景 |
+| blob 回源重定向 | 对 `anonymous` 上游开启后，blob 缓存未命中直接 **307 重定向**到上游，本机不再搬运字节，大幅降带宽与内存压力 |
+| **基础限流** | 每 IP + 全局双维度请求速率限制；`reject`（超限 429）/ `delay`（限速）两种模式 |
+| **独立管理端口 + 热重载** | 独立 `admin_listen` 端口提供 `POST /reload`（兼 `SIGHUP`），不中断在途请求即可改配置 |
 | HTTP / HTTPS 双协议 | 默认 HTTP（配合 `insecure-registries` 或 `http://` 镜像即用），可挂载证书启用 HTTPS |
 | IP 白名单 | 默认开放，可配置仅允许你的国内服务器 IP/CIDR 访问，防带宽盗用 |
-| Prometheus 监控 | 内置 `/metrics` 端点：拉取数、缓存命中/未命中、回源字节、上游耗时直方图、在途请求、错误数 |
+| Prometheus 监控 | 内置 `/metrics` 端点：拉取数、缓存命中/未命中、回源字节、**每客户端流量** `dmp_client_bytes_total`、上游耗时直方图、在途请求、错误数 |
 | 全链路日志 | 记录每条请求的方法、路径、客户端、上游地址、缓存命中/回源状态 |
 | 一键部署 | `docker compose up -d` 即可在海外主机启动 |
 
@@ -64,6 +68,25 @@ regway 通过在海外云主机上运行一个 Registry V2 协议的**拉取代�
 4. 国内重复拉取同一镜像层时直接命中缓存，不再回源，既加速又省海外带宽。
 
 > 为什么不能直接让国内 daemon 用反向代理？因为上游在 401 响应里返回的 `WWW-Authenticate: Bearer realm=...` 指向国内机无法访问的认证服务。必须由懂 Registry V2 协议的智能代理在云端终结鉴权。
+
+### 1.4 本次更新亮点
+
+借鉴 [DaoCloud/crproxy](https://github.com/DaoCloud/crproxy) 与 [dqzboy/Docker-Proxy](https://github.com/dqzboy/Docker-Proxy) 的优秀思路，本次重点增强「缓存可控性」「可观测性」「安全性」与「运维友好度」：
+
+| 编号 | 功能 | 要点 |
+| --- | --- | --- |
+| A | **对象存储后端（S3 / MinIO / OSS / OBS）** | `cache.mode: s3` 把缓存放进对象存储；零依赖 AWS SigV4 签名（仅标准库），无需第三方 SDK |
+| B | **blob 回源重定向** | `proxy.redirect_blob_links: true` 时，对 `anonymous` 上游的 blob 307 重定向到上游，本机不搬运字节（仅对匿名上游生效，防凭证泄漏） |
+| C | **凭据隔离 + 上游鉴权三态** | 剥离客户端 `Authorization`/`Proxy-Authorization`，只用服务端自己的上游凭证；上游支持 `token` / `anonymous` / `basic` 三态 |
+| D | **基础限流** | 每 IP + 全局双维度，令牌桶实现；`reject`（429）/ `delay` 两模式 |
+| E | **独立管理端口 + 热重载** | `server.admin_listen` 提供 `POST /reload` 与 `SIGHUP`，整体替换动态状态、**不中断在途请求** |
+| F | **按客户端流量指标** | Prometheus `dmp_client_bytes_total{client=...}`，定位高频/大流量客户端 |
+| ① | **GET 路径缓存命中服务 + 回源合并（singleflight）** | 修复此前 blob 缓存「只写不读」：GET 命中即直接返回；并发同 digest 回源请求自动合并，仅一名领导者真正回源、其余等待者从缓存服务，显著降低上游压力 |
+| ② | **S3 缓存命中预签名重定向** | 仅 `cache.mode: s3` 生效：`proxy.s3_presign_redirect: true` 时，blob 命中即 307 到对象存储预签名 GET URL，客户端直连对象存储拉取、网关零搬运（需客户端可达对象存储） |
+
+缓存模式开关设计：`off`（零磁盘纯流式，应对「仅拉一次新镜像」）/ `disk`（默认，应对「频繁拉取」）/ `s3`（应对大容量、多实例共享缓存）。详见 [docs/configuration.md](docs/configuration.md)。
+
+> ① 借鉴 [OpenCIDN/ocimirror](https://github.com/OpenCIDN/ocimirror) 的回源合并思路（singleflight），并以零依赖标准库 `sync` 自实现；② 借鉴其 blob 缓存命中预签名重定向（SigV4 查询参数预签名）做法，同样零依赖实现。
 
 ---
 
@@ -248,6 +271,8 @@ ACCESS HEAD /v2/library/busybox/manifests/1.38.0 ...
   之后才开启。推荐「云安全组 + `allowlist` + 可信代理才开 `trust_proxy_headers`」的纵深组合。
 - 镜像内容按 digest 校验，HTTP 明文下难以被篡改注入（digest 不匹配时客户端会拒绝）。
 - 启用 HTTPS 可进一步防中间人，但需要你为 EIP 绑定域名并配置证书（修改 `server.tls`）。
+- **凭据隔离**：代理向上游转发前会剥离客户端的 `Authorization` / `Proxy-Authorization`，仅使用服务端自己的上游凭证；上游支持 `token` / `anonymous` / `basic` 三态（见 [docs/configuration.md](docs/configuration.md) 的 `upstreams.auth_type`）。
+- **管理端口暴露告警**：`server.admin_listen` 提供配置热重载，**刻意不受 `allowlist` 约束**。务必只监听回环或内网地址（如 `127.0.0.1:18099`），监听在 `0.0.0.0` / 公网时启动会打印 `[WARN]`。该端口一旦公网可达，等于把「改配置」的能力交给了任意能连上的人。
 - Docker Hub 凭证等敏感项只通过环境变量注入，不写入配置文件。
 
 ---
@@ -277,6 +302,15 @@ A：可在 `upstreams` 追加私有上游；需要账号鉴权时通过 `DMP_AUT
 
 **Q：缓存占满磁盘？**
 A：设置 `cache.max_size_mb`，超出后按 LRU 自动淘汰；也可挂载大容量云盘到 `/cache`。
+
+**Q：只想「拉一次新镜像」、不想落盘缓存？**
+A：把 `cache.mode` 设为 `off`（零磁盘纯流式）。也可选 `s3` 把缓存放进对象存储，多实例共享、容量弹性。详见 [docs/configuration.md](docs/configuration.md) 的 `cache.mode`。
+
+**Q：被单一客户端打满带宽？**
+A：开启 `ratelimit`（每 IP + 全局双维度，`reject` 模式超限返回 429）；配合 `allowlist` 与云防火墙做纵深。另外 `/metrics` 的 `dmp_client_bytes_total{client=...}` 可定位大流量客户端。
+
+**Q：改了配置必须重启服务？**
+A：不需要完全重启。向独立管理端口发 `POST /reload`，或对进程发 `SIGHUP`，即可热重载（不中断在途请求）。管理端口由 `server.admin_listen` 配置，务必只监听回环/内网。
 
 ---
 

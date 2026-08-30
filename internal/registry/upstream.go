@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"regway/internal/config"
 )
 
 // Upstream 表示一个上游容器镜像仓库（如 Docker Hub、ghcr.io 等）。
@@ -16,7 +18,8 @@ import (
 type Upstream struct {
 	Name     string
 	Registry string // 实际 API 主机，如 registry-1.docker.io
-	AuthUser string // 可选：用于提升限额（Docker Hub 等）
+	AuthType string // token(默认) | anonymous | basic
+	AuthUser string // 可选：Bearer 换 token 或 Basic 鉴权用户名
 	AuthPass string
 
 	client *http.Client
@@ -45,10 +48,14 @@ var (
 )
 
 // NewUpstream 创建一个上游，并配置可跨重定向保留鉴权头的 HTTP 客户端。
-func NewUpstream(name, registry, user, pass string) *Upstream {
+func NewUpstream(name, registry, authType, user, pass string) *Upstream {
+	if authType == "" {
+		authType = config.AuthTypeToken
+	}
 	return &Upstream{
 		Name:     name,
 		Registry: registry,
+		AuthType: authType,
 		AuthUser: user,
 		AuthPass: pass,
 		client: &http.Client{
@@ -71,13 +78,23 @@ func NewUpstream(name, registry, user, pass string) *Upstream {
 	}
 }
 
-// Do 发起请求；若上游返回 401 且带 Bearer 挑战，则自动获取 token 后重试。
+// Do 发起请求；按上游 AuthType 决定鉴权方式：
+//   - anonymous：不带任何凭证
+//   - basic：直接带 HTTP Basic（适用于 htpasswd 式私有仓库）
+//   - token（默认）：遇 401 的 Bearer 挑战时自动换 token 重试
 func (u *Upstream) Do(req *http.Request) (*http.Response, error) {
+	if u.AuthType == config.AuthTypeBasic && u.AuthUser != "" {
+		req.SetBasicAuth(u.AuthUser, u.AuthPass)
+	}
 	resp, err := u.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	// 匿名或 Basic 模式：401 即失败，不再重试
+	if u.AuthType == config.AuthTypeAnonymous || u.AuthType == config.AuthTypeBasic {
 		return resp, nil
 	}
 	ch := parseChallenge(resp.Header.Get("Www-Authenticate"))

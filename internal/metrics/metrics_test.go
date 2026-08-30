@@ -24,6 +24,7 @@ func TestMetricsExposition(t *testing.T) {
 	m.DecActive()
 	m.ObserveUpstream("docker.io", 120*time.Millisecond)
 	m.ObserveUpstream("docker.io", 800*time.Millisecond)
+	m.AddClientBytes("203.0.113.5", 999) // F 项：按客户端流量指标
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -44,6 +45,7 @@ func TestMetricsExposition(t *testing.T) {
 		"dmp_cache_bytes_total 12345",
 		"dmp_errors_total{stage=\"blob\"} 1",
 		"dmp_active_requests 0",
+		"dmp_client_bytes_total{client=\"203.0.113.5\"} 999",
 		"dmp_upstream_request_duration_seconds_bucket{upstream=\"docker.io\",le=\"0.25\"} 1",
 		"dmp_upstream_request_duration_seconds_bucket{upstream=\"docker.io\",le=\"+Inf\"} 2",
 		"dmp_upstream_request_duration_seconds_count{upstream=\"docker.io\"} 2",

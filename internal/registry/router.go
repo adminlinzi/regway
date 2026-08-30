@@ -29,7 +29,7 @@ func NewRouter(cfgs []config.UpstreamConfig) *Router {
 
 	r := &Router{upstreams: map[string]*Upstream{}}
 	for name, u := range all {
-		up := NewUpstream(u.Name, u.Registry, u.AuthUser, u.AuthPass)
+		up := NewUpstream(u.Name, u.Registry, u.AuthType, u.AuthUser, u.AuthPass)
 		r.upstreams[name] = up
 		if name == "docker.io" {
 			r.dockerHub = up

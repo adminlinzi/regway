@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"regway/internal/config"
 )
 
 // Cache 封装磁盘缓存。
@@ -120,9 +124,85 @@ func (c *Cache) BumpAccess(digest string) {
 	_ = os.Chtimes(p, now, now)
 }
 
+// Store 是缓存后端的统一抽象，磁盘缓存与对象存储（S3）均实现该接口，
+// 使代理层无需感知后端差异。
+type Store interface {
+	// Enabled 返回缓存是否启用（off 模式为 false）。
+	Enabled() bool
+	// HasBlob 若 digest 对应的 blob 已缓存则返回其路径（磁盘模式）或标记（对象存储）。
+	HasBlob(digest string) (string, bool)
+	// ServeBlob 把已缓存的 blob 流式返回给客户端（含 HEAD 支持），
+	// 返回 (是否命中, 传输字节数)。未命中时返回 (false, 0)，由调用方回源。
+	ServeBlob(digest string, w http.ResponseWriter, r *http.Request) (bool, int64)
+	// PresignBlobURL 若 digest 对应的 blob 已缓存且后端支持预签名，返回其
+	// 预签名 GET URL（有效期 expiry）与 true；否则返回 ("", false)。
+	// 磁盘后端没有公开可访问的 URL，无法预签名重定向，始终返回 ("", false)；
+	// 仅 s3 后端会真正生成 URL（用于把命中重定向到对象存储）。
+	PresignBlobURL(digest string, expiry time.Duration) (string, bool)
+	// PutBlobStream 将 src 同时写入客户端 dst 与缓存（best-effort），返回透传字节数。
+	PutBlobStream(digest string, src io.Reader, dst io.Writer) (int64, error)
+	// GetManifest 若命中且未过期则返回内容。
+	GetManifest(key string) ([]byte, map[string]string, bool)
+	// PutManifest 写入 manifest 内容及其响应头，ttlMin 分钟后过期。
+	PutManifest(key string, body []byte, headers map[string]string, ttlMin int)
+}
+
+// NewFromConfig 依据缓存配置构造对应的存储后端：
+//   - s3 模式 -> 对象存储后端
+//   - disk / off 模式 -> 本地磁盘缓存（off 时 enabled=false，不落盘）
+func NewFromConfig(c config.CacheConfig) Store {
+	if c.Mode == config.CacheModeS3 {
+		return NewS3(c.S3)
+	}
+	return New(c.Enabled, c.Dir, c.MaxSizeMB)
+}
+
+// ServeBlob 把已缓存的 blob 从本地磁盘流式返回给客户端（含 HEAD 支持）。
+// 返回 (是否命中, 传输字节数)。
+func (c *Cache) ServeBlob(digest string, w http.ResponseWriter, r *http.Request) (bool, int64) {
+	if !c.enabled {
+		// off 模式：零磁盘流式，绝不从（可能陈旧的）本地缓存对外服务。
+		return false, 0
+	}
+	path, ok := c.HasBlob(digest)
+	if !ok {
+		return false, 0
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, 0
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false, 0
+	}
+	size := fi.Size()
+	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+	w.Header().Set("Docker-Content-Digest", digest)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return true, size
+	}
+	n, _ := io.Copy(w, f)
+	c.BumpAccess(digest)
+	return true, n
+}
+
+// PresignBlobURL 磁盘后端没有公开可访问的 URL，无法做预签名重定向，始终返回 ("", false)。
+func (c *Cache) PresignBlobURL(digest string, expiry time.Duration) (string, bool) {
+	return "", false
+}
+
 // PutBlobStream 将 src 同时写入客户端 dst 与磁盘缓存（best-effort）。
 // 即便缓存写入失败，也保证客户端收到完整数据。返回实际透传给客户端的字节数。
 func (c *Cache) PutBlobStream(digest string, src io.Reader, dst io.Writer) (int64, error) {
+	if !c.enabled {
+		// off 模式：零磁盘流式，仅透传，绝不落盘。
+		return io.Copy(dst, src)
+	}
 	p, err := c.blobPath(digest)
 	if err != nil {
 		// digest 非法，无法缓存，仅透传
@@ -164,6 +244,9 @@ type manifestMeta struct {
 
 // PutManifest 写入 manifest 内容及其响应头，ttlMin 分钟后过期。
 func (c *Cache) PutManifest(key string, body []byte, headers map[string]string, ttlMin int) {
+	if !c.enabled {
+		return
+	}
 	p := c.manifestPath(key)
 	_ = os.WriteFile(p, body, 0o644)
 	meta := manifestMeta{
@@ -176,6 +259,9 @@ func (c *Cache) PutManifest(key string, body []byte, headers map[string]string, 
 
 // GetManifest 若命中且未过期则返回内容。
 func (c *Cache) GetManifest(key string) ([]byte, map[string]string, bool) {
+	if !c.enabled {
+		return nil, nil, false
+	}
 	p := c.manifestPath(key)
 	metaP := p + ".meta"
 	b, err := os.ReadFile(metaP)

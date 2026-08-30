@@ -30,17 +30,53 @@
 | `tls.key_file` | `""` | PEM 私钥文件路径（HTTPS 时必填） |
 | `metrics.enabled` | `true` | 暴露 Prometheus 指标端点 |
 | `metrics.path` | `/metrics` | 指标端点路径 |
+| `admin_listen` | `""`（禁用） | **独立管理端口**，用于热重载配置（`POST /reload`）。与代理端口隔离、不受 `allowlist` 约束；留空则不启用。务必只监听回环或内网地址（详见 §8.4） |
 
 ### cache
 
+缓存以 `mode` 为**单一开关**，决定「是否缓存、缓存在哪里」：
+
+| `mode` | 含义 |
+| --- | --- |
+| `off` | **零磁盘纯流式**：不作任何缓存（连 manifest 也不缓存），数据边拉边回传给客户端。适合「仅拉取一次新镜像」或磁盘紧张的场景 |
+| `disk`（默认） | 本地磁盘缓存。blob 按 digest 落盘、manifest 带 TTL，超出容量按 LRU 淘汰 |
+| `s3` | 对象存储后端（S3 / MinIO / 阿里云 OSS / 华为云 OBS 等），通过零依赖的 AWS SigV4 签名访问，无需第三方 SDK |
+
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | 关闭后变为纯代理（不落盘） |
-| `dir` | `./cache` | 缓存根目录。容器建议挂卷到 `/cache`；二进制建议 `/var/cache/regway` |
-| `max_size_mb` | `10240` | 缓存上限（MB），超出后淘汰最久未访问的 blob |
+| `mode` | `""`（由 `enabled` 推导，默认 `disk`） | `off` / `disk` / `s3`。为空时：旧配置 `enabled: false` → `off`，否则 → `disk`（`mode` 优先级高于 `enabled`） |
+| `enabled` | `true` | 兼容旧配置：由 `mode` 推导（`off` 时为 `false`）。新配置请直接用 `mode` |
+| `dir` | `./cache` | `disk` 模式缓存根目录。容器建议挂卷到 `/cache`；二进制建议 `/var/cache/regway` |
+| `max_size_mb` | `10240` | `disk` 模式缓存上限（MB），超出后淘汰最久未访问的 blob |
 | `manifest_ttl_minutes` | `60` | manifest 缓存有效期（分钟） |
+| `s3.endpoint` | `""` | `s3` 模式必填，如 `https://s3.amazonaws.com` 或 `http://minio:9000` |
+| `s3.region` | `""` | 如 `us-east-1` |
+| `s3.bucket` | `""` | 缓存桶名（需提前创建） |
+| `s3.prefix` | `""` | 对象键前缀（可选，用于多实例共享同一桶时隔离） |
+| `s3.access_key_id` | `""` | 由环境变量 `S3_ACCESS_KEY_ID` 注入，不写明文 |
+| `s3.secret_access_key` | `""` | 由环境变量 `S3_SECRET_ACCESS_KEY` 注入，绝不写明文 |
+| `s3.use_path_style` | `false` | `true` 用于 MinIO 等自建服务（path-style `http://minio:9000/bucket/key`）；AWS S3 等用默认 virtual-hosted-style |
 
 > blob（镜像层）按 `sha256:<hex>` 永久缓存，不受 TTL 影响；manifest 因 tag 可移动，按 TTL 过期后回源刷新。
+> `off` 模式下 `Cache` 层所有读写入口均短路返回，保证「零落盘」契约由存储层自身强制，不会因调用方遗漏而触盘。
+
+#### 5.1 `s3` 模式示例（MinIO）
+
+```yaml
+cache:
+  mode: s3
+  manifest_ttl_minutes: 60
+  s3:
+    endpoint: "http://minio.internal:9000"
+    region: "us-east-1"
+    bucket: "regway-cache"
+    prefix: "prod"
+    use_path_style: true
+    # access_key_id / secret_access_key 通过环境变量注入，见 §6
+```
+
+> 对象存储的 blob 以「流式单 PUT」上传，适配绝大多数镜像层；超大层（需 multipart）不在本次范围。
+> 实时读写依赖真实对象存储，部署前请确保桶已创建且凭证有读写权限。
 
 ### upstreams
 
@@ -63,7 +99,12 @@
 upstreams:
   - name: "registry.example.com"      # 镜像名中的注册域
     registry: "registry.example.com"  # 实际 API 主机
+    auth_type: token                  # token(默认) | anonymous | basic
 ```
+
+- `auth_type: token`（默认）：向上游发起请求遇 401 的 `Bearer` 挑战时，代理自动换取 Bearer Token 并重试（适用于 Docker Hub、ghcr.io 等）。
+- `auth_type: anonymous`：**不携带任何凭证**直连上游。仅用于真正公开的仓库；配合 `proxy.redirect_blob_links: true` 时，blob 会 307 重定向到上游、本机不再搬运字节（见下文 `proxy`）。
+- `auth_type: basic`：向上游发送 HTTP Basic 凭证（适用于 htpasswd 式私有仓库），凭证通过 `DMP_AUTH_<NAME>_USER/PASS` 注入。
 
 同名条目会覆盖默认值。
 
@@ -72,6 +113,48 @@ upstreams:
 > 不会像早期版本那样「best-effort 代为转发」。这是为防止本服务被当作**开放代理 / SSRF 跳板**
 > （例如被用来访问云厂商元数据服务 `169.254.169.254`、内网地址等）。
 > 因此：**需要代理某个新 registry，请务必在 `upstreams` 中显式追加**，否则请求会被 404 拒绝。
+
+### proxy
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `redirect_blob_links` | `false` | **blob 回源重定向**：开启后，对 `auth_type: anonymous` 的上游，blob 缓存未命中将 **307 重定向**到上游 URL，本机不再搬运字节（大幅降低带宽与内存压力）。**仅对匿名上游生效**——私有 / token 上游开启也不会重定向，避免客户端直连上游时丢失服务端凭证 |
+| `s3_presign_redirect` | `false` | **S3 缓存命中预签名重定向**：仅当 `cache.mode: s3` 时生效。开启后，blob 若已落入对象存储，GET 将 **307 重定向**到对象存储的 **预签名 GET URL**，客户端直接到 S3 / MinIO / OSS / OBS 拉取字节，网关不再搬运数据（进一步降低带宽与内存压力）。**仅 s3 模式有效**；disk 模式缓存命中仍由网关流式返回（磁盘文件没有公开可访问的 URL）。需确保客户端能直接访问该对象存储（网络可达） |
+
+```yaml
+proxy:
+  redirect_blob_links: true   # 仅建议对「公开 + 匿名」上游开启
+  s3_presign_redirect: true  # 仅 s3 模式生效：命中即 307 到对象存储，网关零搬运
+```
+
+> **安全提示（redirect_blob_links）**：重定向会把客户端直接指向上游，因此**只有 `auth_type: anonymous` 的上游才允许重定向**。若对需要鉴权的上游开启了重定向，客户端绕过了代理的凭证代持，将因缺少凭证而拉取失败（且无安全风险，只是不可用）。
+>
+> **部署提示（s3_presign_redirect）**：预签名 URL 指向你自己的对象存储（使用代理的服务端凭证签发，客户端无需、也不会拿到对象存储密钥），因此**对任意鉴权方式的上游都安全**。但客户端必须能直接连通该对象存储端点；若客户端位于只能访问 regway 的内网，请勿开启。预签名 URL 默认有效期 **1 小时**（`X-Amz-Expires=3600`）。
+
+#### 回源合并（singleflight）
+
+无论是否开启上述重定向，**并发的「相同 digest」blob 拉取请求会自动合并**：缓存未命中时，仅由一名「领导者」真正回源并填充缓存，其余「等待者」在填充完成后直接从缓存服务，避免缓存填充期间对上游的重复拉取。该机制零额外依赖（标准库 `sync` 实现），在大规模并发拉取同一镜像层（如多节点同时拉取同一基础镜像）时显著降低上游压力与回源带宽。HEAD 请求、带 `Range` 的 GET、以及 `cache.mode: off` 模式走直接回源（不参与合并）。
+
+### ratelimit
+
+基础请求速率限流（纯标准库，无外部依赖）。支持 **每 IP** 与 **全局** 两个维度，超限行为有两种模式：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 关闭后不限制速率 |
+| `per_ip_rps` | `0` | 每 IP 每秒最大请求数（`0` = 不限） |
+| `global_rps` | `0` | 全局每秒最大请求数（`0` = 不限） |
+| `mode` | `reject` | `reject`：超限制直接返回 **429**；`delay`：按速率延迟处理（不拒绝） |
+
+两个维度可同时启用；只要 `enabled: true` 且任一速率 > 0 即生效，否则限流器整体禁用。
+
+```yaml
+ratelimit:
+  enabled: true
+  per_ip_rps: 10        # 单 IP 每秒最多 10 个请求
+  global_rps: 200       # 全服每秒最多 200 个请求
+  mode: reject          # 超限返回 429
+```
 
 ### allowlist
 
@@ -109,7 +192,7 @@ server:
     path: "/metrics"
 
 cache:
-  enabled: true            # 启用磁盘缓存
+  mode: disk               # 磁盘缓存模式（等效于旧写法 enabled: true）
   dir: "/cache"            # 容器内路径，由 compose 挂载到宿主机 ./cache
   max_size_mb: 10240       # 缓存上限 10 GB
   manifest_ttl_minutes: 60 # manifest 1 小时过期后回源刷新
@@ -194,7 +277,7 @@ server:
     path: "/metrics"
 
 cache:
-  enabled: true
+  mode: disk
   dir: "/cache"
   max_size_mb: 51200        # 生产建议更大，如 50 GB
   manifest_ttl_minutes: 60
@@ -294,6 +377,14 @@ docker pull mirror.example.com:8443/busybox:1.38.0
 | `METRICS_PATH` | 覆盖指标端点路径 |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_PASSWORD` | Docker Hub 账号/Token（提升限额） |
 | `DMP_AUTH_<NAME>_USER` / `DMP_AUTH_<NAME>_PASS` | 任意上游凭证（`<NAME>` 为上游 name，非字母数字替换为 `_`，例如 `DOCKER_IO`） |
+| `CACHE_MODE` | 覆盖 `cache.mode`（`off` / `disk` / `s3`） |
+| `ADMIN_LISTEN` | 覆盖 `server.admin_listen`（独立管理端口，如 `127.0.0.1:18099`） |
+| `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` / `S3_PREFIX` | 覆盖 `cache.s3` 对应字段（`s3` 模式使用） |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 对象存储凭证（**务必走环境变量**，绝不写明文） |
+| `S3_USE_PATH_STYLE` | 覆盖 `cache.s3.use_path_style`（`true`/`false`） |
+| `REDIRECT_BLOB_LINKS` | 覆盖 `proxy.redirect_blob_links`（`true`/`false`） |
+| `S3_PRESIGN_REDIRECT` | 覆盖 `proxy.s3_presign_redirect`（`true`/`false`，仅 s3 模式生效） |
+| `RATELIMIT_ENABLED` / `RATELIMIT_PER_IP_RPS` / `RATELIMIT_GLOBAL_RPS` / `RATELIMIT_MODE` | 覆盖 `ratelimit` 各字段 |
 
 > 凭证只走环境变量，不写入 `config.yaml`，符合「敏感配置外置」原则。
 
@@ -308,18 +399,18 @@ export DMP_AUTH_REGISTRY_EXAMPLE_COM_PASS="s3cr3t"
 
 ## 7. 其他常用配置组合
 
-### 7.1 关闭缓存的纯代理模式
+### 7.1 关闭缓存的纯代理模式（零磁盘流式）
 
 ```yaml
 server:
   listen: ":8080"
 cache:
-  enabled: false
+  mode: off          # 零磁盘纯流式：不作任何缓存，边拉边回传
 ```
 
-每次都回源、不落盘。适合临时调试或磁盘紧张时。
+每次都回源、不落盘。适合「仅拉取一次新镜像」、临时调试或磁盘紧张时。（旧写法 `enabled: false` 仍兼容，会被自动推导为 `mode: off`。）
 
-### 7.2 追��私有 Harbor 并鉴权
+### 7.2 追加私有 Harbor 并鉴权
 
 ```yaml
 server:
@@ -377,3 +468,35 @@ regway 在设计上默认「安全优先」。以下是与部署安全相关的�
   - 仅当 regway 位于**可信反向代理 / 负载均衡之后**才设 `true`。
 - **推荐组合**：云安全组（网络层主防线）+ `allowlist`（应用层纵深）+ `trust_proxy_headers` 仅在确认处于可信代理之后才开启。
 - 详见上文 `### trust_proxy_headers（IP 白名单相关，安全敏感）` 小节。
+
+### 8.4 管理端口暴露告警（热重载）
+
+`server.admin_listen` 提供独立的配置热重载入口（`POST /reload`，同时支持 `SIGHUP` 信号）。该端口**刻意不受代理层 `allowlist` 约束**——否则一旦把白名单改错，会把自己锁在门外无法恢复。
+
+- **风险**：管理端口一旦监听在 `0.0.0.0` / 公网地址，任何能连上该端口的人都能触发配置热重载，等同于获得「修改本服务配置」的能力。
+- **要求**：务必只监听回环或内网地址，例如 `127.0.0.1:18099` 或 `10.0.0.5:18099`。
+- 服务启动时会自动检测：若 `admin_listen` 命中通配 / 公网地址，会在日志打印 `[WARN]` 告警（只告警、不阻断）。
+- 热重载**不中断在途请求**：在 `sync.RWMutex` 保护下整体替换动态状态（router / 缓存后端 / 白名单 / 限流），正在传输的镜像层不会中断。
+
+### 8.5 凭据隔离（客户端 Authorization 剥离 + 上游鉴权三态）
+
+- **客户端凭据绝不透传**：代理在向上游转发请求前，会用 `copyHeaderNoAuth` 剥离 `Authorization` / `Proxy-Authorization`，只使用「服务端自己的上游凭证」。即使客户端在请求里塞入自己的 token，也不会被当作上游凭证，杜绝凭据泄漏与越权。
+- **上游鉴权三态**（`upstreams[].auth_type`）：
+  - `token`（默认）：遇 401 的 `Bearer` 挑战时，代理自动换取 Bearer Token 并重试；
+  - `anonymous`：不携带任何凭证直连（仅用于公开仓库）；
+  - `basic`：向私有仓库发送 HTTP Basic 凭证（凭证经 `DMP_AUTH_<NAME>_USER/PASS` 注入）。
+- 这套设计借鉴自 dqzboy/Docker-Proxy 的凭据隔离思路，并结合本服务的「代理代持上游鉴权」模型做了加固。
+
+---
+
+## 8.6 已知限制与设计取舍
+
+以下为当前版本在「保持简单、低依赖」前提下有意保留的设计取舍，部署时请知悉：
+
+- **预签名 URL 有效期固定 1 小时且不可配置**：`s3_presign_redirect` 开启后，307 返回的预签名 GET URL 在 `X-Amz-Expires=3600`（1 小时）内可被任何持有者直接访问对应对象（URL 含服务端凭证签名，但 secret 不在 URL 中）。对象多为公开镜像层；若经本服务缓存了敏感私有内容，请注意该时间窗。
+- **blob 写入不做内容完整性复算**：缓存写入按 digest 命名，但未对写入字节做 sha256 复算校验。磁盘/S3 写入采用「临时文件 + 成功后才 rename / 分片前不提交」避免半截文件落地，但极端情况下（如上游返回了与 digest 不符但完整的数据）可能缓存错误内容。取舍：避免额外 CPU/IO 开销、保持简单；如需强一致性可后续增加写入后校验。
+- **Range 请求不命中缓存**：带 `Range` 的 GET 与 `HEAD` 不参与回源合并，也不从缓存服务，直接回源——这是为兼容上游 Range 语义的取舍（缓存对象以完整 blob 存储，按需切片会破坏缓存复用）。
+- **回源合并等待者会阻塞**：并发相同 digest 的 GET 中，等待者在领导者完成回源并填充缓存前会阻塞（领导者流式写给自己客户端的同时填充缓存）。上游 `http.Client` 已有 `ResponseHeaderTimeout`（60s）兜底，正常网络下等待时间约等于一次回源耗时。
+- **上游错误文案回显**：回源失败时错误文案（可能含上游主机名）会回显给客户端，便于排查；对错误信息敏感的场景建议在前置反向代理处屏蔽。
+- **日志未做注入过滤**：访问/代理日志直接记录客户端 `User-Agent`、路径等，攻击者可借换行伪造日志行；建议将日志接入集中收集（如 Loki）并对换行做归一化。
+- **指标端点无认证**：`/metrics` 暴露聚合计数（不含敏感内容），但建议仅在内网或经反向代理暴露，避免泄露拉取规模。

@@ -377,6 +377,19 @@ curl http://localhost:8080/healthz   # -> ok
 journalctl -u regway -f              # 查看启动日志与请求日志
 ```
 
+#### 步骤 5：配置热重载（免重启）
+
+修改 `config.yaml` 后无需完全重启服务即可生效：
+
+- **信号方式**：`sudo systemctl kill -s HUP regway`（向进程发 `SIGHUP`）。
+- **管理端口方式**：在 `config.yaml` 配置 `server.admin_listen`（务必只监听回环 / 内网，如 `127.0.0.1:18099`），然后：
+
+  ```bash
+  curl -X POST http://127.0.0.1:18099/reload   # -> reloaded
+  ```
+
+两种方式都在 `sync.RWMutex` 保护下整体替换动态状态（router / 缓存后端 / 白名单 / 限流），**正在传输的镜像层不会被中断**。管理端口刻意不受 `allowlist` 约束，因此**切勿监听在 `0.0.0.0` / 公网**，否则等于把「改配置」的能力暴露给任意能连上的人（监听公网时启动会打印 `[WARN]`）。
+
 ---
 
 ### 5.2 Docker Compose 部署

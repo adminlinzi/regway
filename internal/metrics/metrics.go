@@ -152,6 +152,7 @@ type Metrics struct {
 	cacheHits    Counter
 	cacheMiss    Counter
 	cacheBytes   Counter
+	clientBytes  *labeledCounter   // 标签 client（每客户端拉取字节数）
 	errors       *labeledCounter   // 标签 stage
 	latency      *labeledHistogram // 标签 upstream
 	active       Gauge
@@ -161,9 +162,10 @@ type Metrics struct {
 // New 创建指标聚合器。
 func New() *Metrics {
 	return &Metrics{
-		pulls:   newLabeledCounter(),
-		errors:  newLabeledCounter(),
-		latency: newLabeledHistogram(latencyBuckets),
+		pulls:       newLabeledCounter(),
+		clientBytes: newLabeledCounter(),
+		errors:      newLabeledCounter(),
+		latency:     newLabeledHistogram(latencyBuckets),
 	}
 }
 
@@ -187,6 +189,14 @@ func (m *Metrics) IncCacheMiss() { m.cacheMiss.Inc() }
 func (m *Metrics) AddCacheBytes(n int64) {
 	if n > 0 {
 		m.cacheBytes.Add(uint64(n))
+	}
+}
+
+// AddClientBytes 累加某个客户端 IP 拉取的总字节数（借鉴 dqzboy 的流量统计，
+// 补上 regway 此前缺失的「每客户端」可观测维度）。
+func (m *Metrics) AddClientBytes(client string, n int64) {
+	if n > 0 && client != "" {
+		m.clientBytes.with(fmt.Sprintf("client=%q", client)).Add(uint64(n))
 	}
 }
 
@@ -235,6 +245,12 @@ func (m *Metrics) write(w io.Writer) {
 	fmt.Fprintf(w, "# HELP dmp_cache_bytes_total Total bytes pulled from upstream and cached.\n")
 	fmt.Fprintf(w, "# TYPE dmp_cache_bytes_total counter\n")
 	fmt.Fprintf(w, "dmp_cache_bytes_total %d\n", m.cacheBytes.Value())
+
+	fmt.Fprintf(w, "# HELP dmp_client_bytes_total Total bytes served to each client IP.\n")
+	fmt.Fprintf(w, "# TYPE dmp_client_bytes_total counter\n")
+	for labels, v := range m.clientBytes.snapshot() {
+		fmt.Fprintf(w, "dmp_client_bytes_total{%s} %d\n", labels, v)
+	}
 
 	fmt.Fprintf(w, "# HELP dmp_errors_total Errors by stage.\n")
 	fmt.Fprintf(w, "# TYPE dmp_errors_total counter\n")

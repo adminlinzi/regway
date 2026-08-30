@@ -143,8 +143,11 @@ podman pull busybox:1.38.0
 | K8s 节点仍走直连 | 检查 `hosts.toml` 路径（`<registry>/hosts.toml`）、`capabilities = ["pull"]`；重启 containerd |
 | 拉取私有仓库失败 | 代理 `upstreams` 追加该上游，并用 `DMP_AUTH_<NAME>_USER/PASS` 注入凭证 |
 | 缓存撑满磁盘 | 调大 `cache.max_size_mb` 或挂载更大云盘到 `/cache` |
+| 想看每客户端拉取流量 / 排查大流量来源 | 访问 `/metrics`，看 `dmp_client_bytes_total{client="<IP>"}`；配合 `ratelimit` 限流生效时可见 429 |
 | 国内侧 `Client.Timeout exceeded` / `x509` | `insecure-registries` 只写 `"<EIP>:8080"`，不要写 `"0.0.0.0"`；重启后用 `docker info` 验证 |
 | 服务侧看不到拉取日志 | 默认 `server.log_access=true`；`docker compose logs -f mirror` 查看实时请求与上游回源日志 |
+| 开启 `s3_presign_redirect` 后客户端拉取失败 / 超时 | 该开关会让 blob 命中时 307 到对象存储预签名 URL，**要求客户端能直接访问对象存储**。若客户端位于只能访问 regway 的内网，请关闭 `s3_presign_redirect`（disk 模式缓存命中仍由网关流式返回，不受影响） |
+| 多节点同时拉取同一镜像层，上游压力仍偏高 | 并发「相同 digest」回源已自动合并（singleflight）：仅一名领导者真正回源，其余等待者从缓存服务。若仍偏高，多为不同层 / 不同 digest 的并发，属正常回源 |
 
 ---
 

@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,5 +131,37 @@ func TestEnforceQuota(t *testing.T) {
 	}
 	if len(entries) > 4 {
 		t.Fatalf("expected LRU eviction, still %d blobs", len(entries))
+	}
+}
+
+// off 模式（enabled=false）：零磁盘流式。PutBlobStream 必须仅透传、绝不落盘，
+// 且 HasBlob / GetManifest / ServeBlob 一律返回「未命中」，保证单凭 store 自身
+// 就不可能把数据写入或读出本地磁盘。
+func TestOffModeZeroDisk(t *testing.T) {
+	dir := t.TempDir()
+	c := New(false, dir, 10)
+
+	var sink bytes.Buffer
+	n, err := c.PutBlobStream("sha256:abc123", bytes.NewReader([]byte("streamed")), &sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(n) != int64(len("streamed")) || sink.String() != "streamed" {
+		t.Fatalf("off mode should stream through: n=%d sink=%q", n, sink.String())
+	}
+	if _, ok := c.HasBlob("sha256:abc123"); ok {
+		t.Fatal("off mode HasBlob must always be false")
+	}
+	// 不应创建任何缓存目录 / 文件
+	if entries, err := os.ReadDir(filepath.Join(dir, "blobs")); err == nil && len(entries) != 0 {
+		t.Fatalf("off mode must not touch disk, found %d files", len(entries))
+	}
+	if _, _, ok := c.GetManifest("k"); ok {
+		t.Fatal("off mode GetManifest must be false")
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v2/x/blobs/sha256:abc", nil)
+	if hit, _ := c.ServeBlob("sha256:abc", rec, req); hit {
+		t.Fatal("off mode ServeBlob must return false")
 	}
 }

@@ -5,6 +5,7 @@ server:
   listen: ":8080"          # 监听地址，容器内需监听 0.0.0.0
   log_access: true         # 是否打印 HTTP 访问日志与代理处理日志
   trust_proxy_headers: false   # 是否信任 X-Forwarded-For / X-Real-IP 取客户端 IP。仅当位于可信反向代理之后才设 true；直连暴露务必保持 false（否则 XFF 可被伪造绕过 IP 白名单）
+  admin_listen: ""         # 独立管理端口（热重载用）。留空=禁用；配置则务必只监听回环/内网，如 "127.0.0.1:18099"
   tls:
     enabled: false         # 是否启用 HTTPS
     cert_file: ""          # 证书路径（启用 HTTPS 时必填）
@@ -14,10 +15,30 @@ server:
     path: "/metrics"       # 指标端点路径
 
 cache:
-  enabled: true            # 是否启用本地磁盘缓存
-  dir: "./cache"           # 缓存目录
+  # mode 为缓存单一开关：off=零磁盘纯流式 / disk=本地磁盘(默认) / s3=对象存储
+  # 为空时由 enabled 推导（enabled:false -> off，否则 -> disk）。
+  mode: disk
+  enabled: true            # 兼容旧写法；新配置建议直接用 mode。off 时自动为 false
+  dir: "./cache"           # disk 模式缓存目录
   max_size_mb: 10240       # 缓存上限(MB)，超出后按 LRU(最近最少访问)淘汰
   manifest_ttl_minutes: 60 # manifest 缓存有效期(分钟)，tag 会移动故需 TTL
+  # s3 模式示例（mode: s3 时生效；凭证走环境变量，不写明文）：
+  # s3:
+  #   endpoint: "http://minio.internal:9000"   # S3 / MinIO / OSS / OBS 兼容端点
+  #   region: "us-east-1"
+  #   bucket: "regway-cache"
+  #   prefix: "prod"                            # 对象键前缀（可选）
+  #   use_path_style: true                      # MinIO 等自建服务必须为 true；AWS S3 用默认 false
+
+proxy:
+  redirect_blob_links: false  # blob 回源重定向：true 时对 anonymous 上游的 blob 307 重定向到上游(本机不搬运字节)。仅对匿名上游生效
+  s3_presign_redirect: false # S3 命中预签名重定向：true 且 cache.mode=s3 时，blob 命中 307 到对象存储预签名URL(网关零搬运)。需客户端可达对象存储
+
+ratelimit:
+  enabled: false             # 关闭则不限制速率
+  per_ip_rps: 0              # 每 IP 每秒最大请求数(0=不限)
+  global_rps: 0              # 全局每秒最大请求数(0=不限)
+  mode: reject               # reject=超限返回429 / delay=按速率延迟处理
 
 # 上游仓库（可选）。
 # 不填则使用内置默认列表：
@@ -25,12 +46,14 @@ cache:
 #   ghcr.io / quay.io / mcr.microsoft.com / public.ecr.aws
 # 可在下方追加私有 / 自定义上游；name 即镜像名中的「注册域」部分，
 # registry 为实际 API 主机。同名条目会覆盖默认值。
+# auth_type：token(默认,Bearer挑战自动换token) / anonymous(不带凭证) / basic(HTTP Basic，凭证走环境变量)
 # 安全：regway 只代理「内置默认 + 此处显式配置」的注册域；
 # 任何未配置的注册域都会被拒绝（404），不会被当作开放代理转发（防 SSRF）。
 # 需要代理新 registry 时，请务必在此追加。
 upstreams:
   # - name: "registry.example.com"
   #   registry: "registry.example.com"
+  #   auth_type: token
 
 # 访问控制（可选）。
 # 留空 = 允许所有人访问（注意公网带宽盗用风险）。
