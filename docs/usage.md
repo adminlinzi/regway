@@ -14,7 +14,7 @@
 直接把镜像名前缀写成代理地址，无需改 daemon 配置：
 
 ```bash
-docker pull <EIP>:8080/mysql:8.0
+docker pull <EIP>:8080/busybox:1.38.0
 docker pull <EIP>:8080/k8s.gcr.io/pause:3.9
 docker pull <EIP>:8080/ghcr.io/user/repo:tag
 ```
@@ -41,7 +41,7 @@ sudo systemctl restart docker
 之后普通命令自动加速：
 
 ```bash
-docker pull mysql:8.0            # -> 代理自动补 library/ 并回源 Docker Hub
+docker pull busybox:1.38.0            # -> 代理自动补 library/ 并回源 Docker Hub
 docker pull nginx:alpine         # 同上
 docker pull k8s.gcr.io/pause:3.9 # -> 代理自动识别 k8s 上游
 ```
@@ -116,6 +116,8 @@ kubectl describe pod test   # 观察 Image 拉取是否经代理、是否变快
 | K8s 节点仍走直连 | 检查 `hosts.toml` 路径（`<registry>/hosts.toml`）、`capabilities = ["pull"]`；重启 containerd |
 | 拉取私有仓库失败 | 在代理 `upstreams` 追加该上游，并用 `DMP_AUTH_<NAME>_USER/PASS` 注入凭证 |
 | 缓存撑满磁盘 | 调大 `cache.max_size_mb` 或挂载更大云盘到 `/cache` |
+| 国内侧报 `Client.Timeout exceeded` / `x509` | 确认 `daemon.json` 的 `insecure-registries` 只写 `"<EIP>:8080"`，不要写 `"0.0.0.0"`；重启 docker 后用 `docker info \| grep -A 5 "Insecure Registries"` 验证 |
+| 服务侧看不到拉取日志 | 默认 `server.log_access=true`；容器内执行 `docker compose logs -f mirror` 查看实时请求与上游回源日志 |
 
 ---
 
@@ -123,8 +125,8 @@ kubectl describe pod test   # 观察 Image 拉取是否经代理、是否变快
 
 ```bash
 # 海外代理侧：首次拉取会回源并缓存
-time curl -s -o /dev/null -w "%{http_code}\n" http://<EIP>:8080/v2/library/mysql/manifests/8.0
+time curl -s -o /dev/null -w "%{http_code}\n" http://<EIP>:8080/v2/library/busybox/manifests/1.38.0
 
 # 国内侧：第二次拉取应明显快于首次（命中缓存）
-time docker pull <EIP>:8080/mysql:8.0
+time docker pull <EIP>:8080/busybox:1.38.0
 ```

@@ -13,8 +13,8 @@ func TestResolve(t *testing.T) {
 		wantReg  string
 		wantRepo string
 	}{
-		{"mysql", "registry-1.docker.io", "library/mysql"},
-		{"library/mysql", "registry-1.docker.io", "library/mysql"},
+		{"busybox", "registry-1.docker.io", "library/busybox"},
+		{"library/busybox", "registry-1.docker.io", "library/busybox"},
 		{"user/repo", "registry-1.docker.io", "user/repo"},
 		{"docker.io/user/repo", "registry-1.docker.io", "user/repo"},
 		{"k8s.gcr.io/pause", "registry.k8s.io", "pause"},

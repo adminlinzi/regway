@@ -3,7 +3,7 @@ package registry
 import "testing"
 
 func TestParseChallenge(t *testing.T) {
-	h := `Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/mysql:pull"`
+	h := `Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/busybox:pull"`
 	ch := parseChallenge(h)
 	if ch == nil {
 		t.Fatal("expected non-nil challenge")
@@ -14,7 +14,7 @@ func TestParseChallenge(t *testing.T) {
 	if ch.Service != "registry.docker.io" {
 		t.Errorf("service = %q", ch.Service)
 	}
-	if ch.Scope != "repository:library/mysql:pull" {
+	if ch.Scope != "repository:library/busybox:pull" {
 		t.Errorf("scope = %q", ch.Scope)
 	}
 }

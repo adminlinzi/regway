@@ -2,8 +2,8 @@
 
 一个部署在**海外云主机**上的容器镜像代理加速服务，让**国内服务器**无需科学上网即可高速拉取 Docker Hub、Kubernetes、GitHub、Quay 等海外镜像仓库的镜像。
 
-- 国内服务器执行 `docker pull <EIP>:8080/mysql:8.0` 即可拉到 Docker Hub 原版镜像
-- 或在国内 `daemon.json` 中配置镜像加速地址后，`docker pull mysql:8.0` 自动加速
+- 国内服务器执行 `docker pull <EIP>:8080/busybox:1.38.0` 即可拉到 Docker Hub 原版镜像
+- 或在国内 `daemon.json` 中配置镜像加速地址后，`docker pull busybox:1.38.0` 自动加速
 - K8s 节点通过 containerd `hosts.toml` 配置同样的加速
 - 代码开源、GitHub Actions 自动构建多平台镜像与正式 Release
 
@@ -14,7 +14,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 多上游支持 | Docker Hub、registry.k8s.io、k8s.gcr.io、gcr.io、ghcr.io、quay.io、mcr.microsoft.com、public.ecr.aws，并可通过配置追加任意私有/自定义上游 |
-| 内嵌域名路由 | `EIP/k8s.gcr.io/pause` 自动识别为 k8s 上游；`EIP/mysql` 自动补 `library/` 视为 Docker Hub |
+| 内嵌域名路由 | `EIP/k8s.gcr.io/pause` 自动识别为 k8s 上游；`EIP/busybox` 自动补 `library/` 视为 Docker Hub |
 | 云端终结鉴权 | 代理在海外完成上游 Bearer Token 握手（国内机访问不到 `auth.docker.io` 等 realm，必须由代理代持） |
 | Docker Hub 限额提升 | 可选注入 Docker Hub 账号/Token，规避匿名 100 次/6h/IP 限流 |
 | 本地磁盘缓存 | 镜像层(blob)按 digest 永久缓存，manifest 带 TTL，超出容量按 LRU 淘汰 |
@@ -30,8 +30,8 @@
 
 ```
 国内 docker daemon ──HTTP──▶  海外 regway  ──HTTPS──▶  上游仓库
-   docker pull EIP/mysql:8.0        (本服务)                         (Docker Hub 等)
-                                  ├─ 解析路由: mysql → docker.io/library/mysql
+   docker pull EIP/busybox:1.38.0        (本服务)                         (Docker Hub 等)
+                                  ├─ 解析路由: busybox → docker.io/library/busybox
                                   ├─ 代持上游 Token 鉴权
                                   ├─ 拉取并缓存镜像层
                                   └─ 回传国内
@@ -56,14 +56,20 @@ cd regway
 # 2.（可选）准备配置
 cp config.example.yaml config.yaml
 
-# 3. 启动
+# 3. 修改镜像地址（关键）
+# docker-compose.yml 中默认是 ghcr.io/<your-org>/regway:latest
+# 请替换 <your-org> 为你的 GitHub 用户名或组织名，
+# 并确保已通过 Actions 构建推送对应镜像（README 下方有发布流程）。
+# 若未替换，docker compose up -d 会报找不到镜像。
+
+# 4. 启动
 docker compose up -d
 
-# 4. 健康检查
+# 5. 健康检查
 curl http://localhost:8080/healthz   # -> ok
 ```
 
-镜像默认从 GHCR 拉取。若要本地构建，编辑 `docker-compose.yml` 取消 `build: .` 注释。
+镜像默认从 GHCR 拉取。首次部署前必须先完成一次 GitHub Actions 构建，或编辑 `docker-compose.yml` 取消 `build: .` 注释改为本地构建。
 
 ---
 
@@ -129,7 +135,7 @@ allowlist:
 国内服务器直接把镜像名前缀写成 `EIP:8080`：
 
 ```bash
-docker pull <EIP>:8080/mysql:8.0
+docker pull <EIP>:8080/busybox:1.38.0
 docker pull <EIP>:8080/k8s.gcr.io/pause:3.9
 docker pull <EIP>:8080/ghcr.io/user/repo:tag
 ```
@@ -142,13 +148,20 @@ docker pull <EIP>:8080/ghcr.io/user/repo:tag
 
 ```json
 {
+  "insecure-registries": ["<EIP>:8080"],
   "registry-mirrors": ["http://<EIP>:8080"]
 }
 ```
 
-重启 docker 后，`docker pull mysql:8.0` 会自动经代理加速（代理自动补 `library/`）。
+> ⚠️ `insecure-registries` 里只写 `<EIP>:8080`，不要写 `0.0.0.0` 之类无效地址，否则整个配置不生效、Docker 仍用 HTTPS 导致超时。
 
-若启用 HTTPS，把 `http://` 换成 `https://`，并确保证书受信任（自签需额外配置）。
+```bash
+sudo systemctl restart docker
+```
+
+重启后，`docker pull busybox:1.38.0` 会自动经代理加速（代理自动补 `library/`）。
+
+若启用 HTTPS，把 `http://` 换成 `https://`，并确保证书受信任（自签仍需 `insecure-registries` 或把 CA 加入系统信任链）。
 
 ### 6.3 K8s / containerd 节点加速
 
@@ -224,17 +237,20 @@ make clean   # 删除编译产物
   - 同时产出二进制 release 资产并自动生成 release notes；
   - 二进制与镜像 tag 均对齐 `v1.0.0`。
 
-详见 [docs/deployment.md](docs/deployment.md) 的「GitHub 发布」一节。
+详见 [docs/deployment.md](docs/deployment.md) 的部署章节。
 
 ---
 
 ## 九、常见问题
 
-**Q：为什么 `docker pull <EIP>:8080/mysql` 报 x509 / 要求登录？**
-A：默认 HTTP。需在 `/etc/docker/daemon.json` 加入 `"insecure-registries": ["<EIP>:8080"]` 后重启 docker；或启用 HTTPS。
+**Q：为什么 `docker pull <EIP>:8080/busybox` 报 x509 / 超时 / 要求登录？**
+A：默认 HTTP。需在 `/etc/docker/daemon.json` 加入 `"insecure-registries": ["<EIP>:8080"]` 后重启 docker；**不要**把 `"0.0.0.0"` 等无效地址写进该数组，否则 Docker 仍走 HTTPS 导致超时。
 
 **Q：配置了 `registry-mirrors` 但不生效？**
-A：确认地址是 `http://<EIP>:8080`（HTTP 需显式 `http://`）；重启 docker 守护进程；检查 `curl http://<EIP>:8080/healthz` 是否可达。
+A：确认地址是 `http://<EIP>:8080`（HTTP 需显式 `http://`）；`insecure-registries` 中只写实际代理地址；重启 docker 守护进程；检查 `curl http://<EIP>:8080/healthz` 是否可达。
+
+**Q：服务侧看不到拉取日志？**
+A：默认开启 `server.log_access=true`。容器部署执行 `docker compose logs -f mirror`；二进制部署执行 `journalctl -u regway -f`。日志会输出每条请求的方法、路径、客户端 IP、上游地址、缓存命中/回源状态。
 
 **Q：Docker Hub 拉取频繁 429？**
 A：在海外代理主机设置 `DOCKERHUB_USERNAME` / `DOCKERHUB_PASSWORD` 环境变量注入账号，提升限额。

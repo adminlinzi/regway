@@ -23,11 +23,12 @@ type Config struct {
 	Allowlist []string         `yaml:"allowlist"`
 }
 
-// ServerConfig 描述监听与 TLS。
+// ServerConfig 描述监听、TLS 与访问日志。
 type ServerConfig struct {
-	Listen  string        `yaml:"listen"`
-	TLS     TLSConfig     `yaml:"tls"`
-	Metrics MetricsConfig `yaml:"metrics"`
+	Listen    string        `yaml:"listen"`
+	TLS       TLSConfig     `yaml:"tls"`
+	Metrics   MetricsConfig `yaml:"metrics"`
+	LogAccess bool          `yaml:"log_access"`
 }
 
 // MetricsConfig 描述 Prometheus 指标端点。
@@ -97,8 +98,9 @@ func ResolvePath(flagPath string) string {
 func Load(path string) (*Config, error) {
 	cfg := &Config{
 		Server: ServerConfig{
-			Listen:  ":8080",
-			Metrics: MetricsConfig{Enabled: true, Path: "/metrics"},
+			Listen:    ":8080",
+			LogAccess: true,
+			Metrics:   MetricsConfig{Enabled: true, Path: "/metrics"},
 		},
 		Cache: CacheConfig{
 			Enabled:        true,
@@ -144,6 +146,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("METRICS_PATH"); v != "" {
 		cfg.Server.Metrics.Path = v
+	}
+	if v := os.Getenv("LOG_ACCESS"); v != "" {
+		cfg.Server.LogAccess = v == "true" || v == "1"
 	}
 
 	// 1) Docker Hub 便捷别名

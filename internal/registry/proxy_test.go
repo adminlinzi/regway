@@ -17,10 +17,10 @@ func TestPathRegex(t *testing.T) {
 		ref   string
 		which string
 	}{
-		{"/v2/library/mysql/manifests/8.0", "library/mysql", "8.0", "manifest"},
+		{"/v2/library/busybox/manifests/1.38.0", "library/busybox", "1.38.0", "manifest"},
 		{"/v2/ghcr.io/u/r/manifests/sha256:abc", "ghcr.io/u/r", "sha256:abc", "manifest"},
-		{"/v2/library/mysql/blobs/sha256:deadbeef", "library/mysql", "sha256:deadbeef", "blob"},
-		{"/v2/library/mysql/tags/list", "library/mysql", "", "tags"},
+		{"/v2/library/busybox/blobs/sha256:deadbeef", "library/busybox", "sha256:deadbeef", "blob"},
+		{"/v2/library/busybox/tags/list", "library/busybox", "", "tags"},
 	}
 	for _, c := range cases {
 		switch c.which {

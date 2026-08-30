@@ -18,6 +18,7 @@
 ```yaml
 server:
   listen: ":8080"          # 监听地址，容器内/海外主机建议 0.0.0.0:8080
+  log_access: true         # 是否打印 HTTP 访问日志与代理处理日志
   tls:
     enabled: false         # true 时启用 HTTPS（需 cert_file / key_file）
     cert_file: ""          # 证书文件路径
@@ -46,6 +47,7 @@ allowlist:                 # 可选，留空=允许所有
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `listen` | `:8080` | 监听 address:port |
+| `log_access` | `true` | 打印 HTTP 访问日志与代理处理日志；设为 `false` 关闭 |
 | `tls.enabled` | `false` | 启用 HTTPS |
 | `tls.cert_file` | `""` | PEM 证书（HTTPS 时必填） |
 | `tls.key_file` | `""` | PEM 私钥（HTTPS 时必填） |
@@ -99,7 +101,7 @@ upstreams:
 
 | 镜像请求（国内侧） | 解析结果 |
 | --- | --- |
-| `EIP/mysql:8.0` | Docker Hub `library/mysql` |
+| `EIP/busybox:1.38.0` | Docker Hub `library/busybox` |
 | `EIP/user/repo:tag` | Docker Hub `user/repo` |
 | `EIP/docker.io/user/repo` | Docker Hub `user/repo` |
 | `EIP/k8s.gcr.io/pause:3.9` | `registry.k8s.io/pause` |

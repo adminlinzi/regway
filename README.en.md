@@ -4,8 +4,8 @@ A container image pull-through proxy deployed on an **overseas cloud host**, so 
 
 ## Highlights
 
-- Pull origin images via `docker pull <EIP>:8080/mysql:8.0` from China.
-- Or set `registry-mirrors: ["http://<EIP>:8080"]` in `daemon.json` so `docker pull mysql:8.0` is accelerated automatically.
+- Pull origin images via `docker pull <EIP>:8080/busybox:1.38.0` from China.
+- Or set `registry-mirrors: ["http://<EIP>:8080"]` in `daemon.json` so `docker pull busybox:1.38.0` is accelerated automatically.
 - K8s nodes accelerate via containerd `hosts.toml`.
 - Supports Docker Hub, registry.k8s.io, k8s.gcr.io, gcr.io, ghcr.io, quay.io, mcr.microsoft.com, public.ecr.aws, and custom upstreams.
 - Built-in token auth termination (the proxy authenticates to upstreams on behalf of the client), local disk cache with LRU eviction, optional IP allowlist, HTTP/HTTPS.
@@ -25,7 +25,7 @@ curl http://localhost:8080/healthz   # -> ok
 
 ```bash
 # Option A: explicit registry prefix
-docker pull <EIP>:8080/mysql:8.0
+docker pull <EIP>:8080/busybox:1.38.0
 
 # Option B: daemon.json mirror (HTTP needs insecure-registries)
 {

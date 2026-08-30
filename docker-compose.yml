@@ -4,11 +4,15 @@
 #   2) docker compose up -d
 #   3) 国内服务器把 docker.io 镜像请求指向本机 EIP:8080
 #
-# 镜像默认从 GHCR 拉取；如需本地构建，取消 build 注释即可。
+# ⚠️ 部署前务必把 image 改成你自己 GitHub 仓库构建出来的镜像地址。
+# 默认占位符 ghcr.io/<your-org>/regway:latest 不会自动生效；
+# 推送到 GitHub 后，Actions 会生成 ghcr.io/<你的用户名或组织>/regway:latest 与 :<tag>。
+# 若直接使用默认地址，`docker compose pull` 会报错找不到镜像。
+# 如需本地构建，可注释 image 行并取消 build 行的注释。
 services:
   mirror:
     image: ghcr.io/<your-org>/regway:latest
-    # build: .   # 需要本地构建时取消注释
+    # build: .   # 本地构建时取消注释，并注释掉上面的 image 行
     container_name: regway
     restart: unless-stopped
     ports:

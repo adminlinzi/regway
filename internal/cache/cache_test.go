@@ -49,7 +49,7 @@ func TestBlobCacheBestEffortOnWriteError(t *testing.T) {
 func TestManifestCacheTTL(t *testing.T) {
 	dir := t.TempDir()
 	c := New(true, dir, 10)
-	key := "docker.io/library/mysql:8.0"
+	key := "docker.io/library/busybox:1.38.0"
 
 	// 过期 -> 不应命中
 	c.PutManifest(key, []byte("body-expired"), map[string]string{"Content-Type": "application/json"}, -1)

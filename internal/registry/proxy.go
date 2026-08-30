@@ -3,6 +3,7 @@ package registry
 import (
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -55,7 +56,10 @@ var (
 
 // ServeHTTP 实现 http.Handler。
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	log.Printf("[proxy] %s %s remote=%s ua=%s", r.Method, r.URL.Path, r.RemoteAddr, r.UserAgent())
+
 	if !p.allowed(r) {
+		log.Printf("[proxy] forbidden remote=%s", clientIP(r))
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -83,6 +87,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.handleBlob(w, r, m[1], m[2])
 		return
 	}
+	log.Printf("[proxy] not found path=%s", path)
 	http.Error(w, "not found", http.StatusNotFound)
 }
 
@@ -90,6 +95,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) {
 	up, upRepo := p.router.Resolve(repo)
+	log.Printf("[proxy] tags repo=%s upstream=%s upRepo=%s", repo, up.Registry, upRepo)
 	p.m.IncPull(up.Name, "tags")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/tags/list?%s", up.Registry, upRepo, r.URL.RawQuery)
 	p.proxyPass(w, r, up, upstreamURL)
@@ -97,6 +103,7 @@ func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) 
 
 func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref string) {
 	up, upRepo := p.router.Resolve(repo)
+	log.Printf("[proxy] manifest repo=%s ref=%s upstream=%s upRepo=%s", repo, ref, up.Registry, upRepo)
 
 	// HEAD 直接透传（无需缓存）
 	if r.Method == http.MethodHead {
@@ -110,6 +117,7 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 	cacheKey := up.Name + "/" + upRepo + ":" + ref
 	if p.cache.Enabled() {
 		if data, headers, ok := p.cache.GetManifest(cacheKey); ok {
+			log.Printf("[proxy] manifest cache hit key=%s size=%d", cacheKey, len(data))
 			for k, v := range headers {
 				w.Header().Set(k, v)
 			}
@@ -124,8 +132,10 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 	p.m.IncPull(up.Name, "manifest")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s?%s", up.Registry, upRepo, ref, r.URL.RawQuery)
+	log.Printf("[proxy] manifest cache miss, upstream GET %s", upstreamURL)
 	req, err := http.NewRequest(r.Method, upstreamURL, nil)
 	if err != nil {
+		log.Printf("[proxy] manifest new request error: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -135,6 +145,7 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 	resp, err := p.doUpstream(up, req)
 	if err != nil {
+		log.Printf("[proxy] manifest upstream error: %v", err)
 		p.m.IncError("manifest")
 		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
 		return
@@ -142,6 +153,7 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		log.Printf("[proxy] manifest upstream non-200 status=%d url=%s", resp.StatusCode, upstreamURL)
 		copyHeader(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
@@ -174,10 +186,12 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 
 func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest string) {
 	up, upRepo := p.router.Resolve(repo)
+	log.Printf("[proxy] blob repo=%s digest=%s upstream=%s upRepo=%s method=%s", repo, digest, up.Registry, upRepo, r.Method)
 
 	// HEAD：优先命中缓存
 	if r.Method == http.MethodHead && p.cache.Enabled() {
 		if path, ok := p.cache.HasBlob(digest); ok {
+			log.Printf("[proxy] blob cache hit digest=%s path=%s", digest, path)
 			p.m.IncPull(up.Name, "blob")
 			p.m.IncCacheHit()
 			p.serveBlobFromCache(w, r, digest, path)
@@ -187,8 +201,10 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 
 	p.m.IncPull(up.Name, "blob")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/blobs/%s", up.Registry, upRepo, digest)
+	log.Printf("[proxy] blob cache miss, upstream GET %s", upstreamURL)
 	req, err := http.NewRequest(r.Method, upstreamURL, nil)
 	if err != nil {
+		log.Printf("[proxy] blob new request error: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -198,6 +214,7 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 
 	resp, err := p.doUpstream(up, req)
 	if err != nil {
+		log.Printf("[proxy] blob upstream error: %v", err)
 		p.m.IncError("blob")
 		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
 		return
@@ -205,6 +222,7 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		log.Printf("[proxy] blob upstream non-200 status=%d url=%s", resp.StatusCode, upstreamURL)
 		copyHeader(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
@@ -241,9 +259,14 @@ func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest 
 // doUpstream 发起上游请求并记录耗时指标。
 func (p *Proxy) doUpstream(up *Upstream, req *http.Request) (*http.Response, error) {
 	start := time.Now()
+	log.Printf("[proxy] upstream request %s %s", req.Method, req.URL.String())
 	resp, err := up.Do(req)
+	elapsed := time.Since(start)
 	if err == nil {
-		p.m.ObserveUpstream(up.Name, time.Since(start))
+		log.Printf("[proxy] upstream response %s status=%d elapsed=%s", req.URL.String(), resp.StatusCode, elapsed.Round(time.Millisecond))
+		p.m.ObserveUpstream(up.Name, elapsed)
+	} else {
+		log.Printf("[proxy] upstream error %s elapsed=%s err=%v", req.URL.String(), elapsed.Round(time.Millisecond), err)
 	}
 	return resp, err
 }
@@ -276,15 +299,18 @@ func (p *Proxy) proxyPass(w http.ResponseWriter, r *http.Request, up *Upstream, 
 func (p *Proxy) serveBlobFromCache(w http.ResponseWriter, r *http.Request, digest, path string) {
 	f, err := os.Open(path)
 	if err != nil {
+		log.Printf("[proxy] serve blob from cache open error: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
+		log.Printf("[proxy] serve blob from cache stat error: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	log.Printf("[proxy] serve blob from cache digest=%s path=%s size=%d", digest, path, fi.Size())
 	w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.Header().Set("Content-Type", "application/octet-stream")
