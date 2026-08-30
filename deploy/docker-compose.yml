@@ -1,18 +1,25 @@
 # regway 一键部署
+# 本文件位于 deploy/ 目录，请在 deploy/ 下执行 docker compose 命令（cd deploy）。
 # 用法：
-#   1) 把 config.example.yaml 复制为 config.yaml（可选，不配也能跑）
-#   2) docker compose up -d
-#   3) 国内服务器把 docker.io 镜像请求指向本机 EIP:8080
+#   1) 进入 deploy/ 目录：cd deploy
+#   2) 把 config.example.yaml 复制为 config.yaml（可选，不配也能跑）
+#   3) docker compose up -d
+#   4) 国内服务器把 docker.io 镜像请求指向本机 EIP:8080
 #
 # ⚠️ 部署前务必把 image 改成你自己 GitHub 仓库构建出来的镜像地址。
 # 默认占位符 ghcr.io/<your-org>/regway:latest 不会自动生效；
 # 推送到 GitHub 后，Actions 会生成 ghcr.io/<你的用户名或组织>/regway:latest 与 :<tag>。
 # 若直接使用默认地址，`docker compose pull` 会报错找不到镜像。
-# 如需本地构建，可注释 image 行并取消 build 行的注释。
+# 如需用本地源码构建镜像（不走 GitHub 在线镜像），取消下方 build 段注释并注释掉 image 行。
+#
+# 注：以下 volumes 中的 ./cache、./config.yaml 均相对于本文件所在目录（deploy/）。
 services:
   mirror:
     image: ghcr.io/<your-org>/regway:latest
-    # build: .   # 本地构建时取消注释，并注释掉上面的 image 行
+    # 本地构建（可选）：取消下面 3 行注释，并注释掉上面的 image 行
+    # build:
+    #   context: ..                  # 仓库根目录（含 go.mod / internal）
+    #   dockerfile: build/Dockerfile
     container_name: regway
     restart: unless-stopped
     ports:

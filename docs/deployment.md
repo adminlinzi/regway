@@ -43,10 +43,10 @@ regway 是一个部署在**海外云主机**上的容器镜像**拉取加速（p
 
 ```bash
 git clone https://github.com/<你的仓库>/regway.git
-cd regway
+cd regway/deploy
 ```
 
-编辑 `docker-compose.yml`，把第 14 行的占位镜像地址改成你自己的（否则 `docker compose up` 会报找不到镜像）：
+编辑 `deploy/docker-compose.yml`（位于 deploy/ 目录），把 `image:` 行的占位镜像地址改成你自己的（否则 `docker compose up` 会报找不到镜像）：
 
 ```yaml
     image: ghcr.io/<你的GitHub用户名或组织>/regway:latest
@@ -124,9 +124,11 @@ ACCESS HEAD /v2/library/busybox/manifests/1.38.0 ...
 无论哪种方式，都可能用到以下文件（仓库内已提供）：
 
 - `regway` 二进制 或 `ghcr.io/<你的仓库>/regway:latest` 镜像
-- `config.yaml`（可选，由 `config.example.yaml` 复制而来）
+- `config.yaml`（可选，由 `deploy/config.example.yaml` 复制而来）
 - `deploy/regway.service`（二进制部署用 systemd unit）
-- `docker-compose.yml`（容器部署用编排文件）
+- `deploy/docker-compose.yml`（容器部署用编排文件）
+- `deploy/.env.example`（部署环境变量模板，可选）
+- `examples/containerd/setup.sh`（containerd 节点一键配置脚本，可选）
 - TLS 证书文件（仅 HTTPS 模式）
 
 ---
@@ -215,7 +217,7 @@ docker pull mirror.example.com:8443/busybox:1.38.0
 
 证书受信时无需 `insecure-registries`。
 
-**配套的 `docker-compose.yml` 完整样例**（证书目录挂载进容器、端口 `8443:8443`、用环境变量覆盖监听端口）：
+**配套的 `deploy/docker-compose.yml` 完整样例**（证书目录挂载进容器、端口 `8443:8443`、用环境变量覆盖监听端口）：
 
 ```yaml
 # HTTPS + 域名模式下的完整 docker-compose.yml
@@ -314,7 +316,7 @@ cache:
 
 | 配置来源 | 二进制 + systemd | Docker Compose |
 | --- | --- | --- |
-| 监听地址 | `server.listen` 或环境变量 `LISTEN` | `docker-compose.yml` 的 `environment.LISTEN` |
+| 监听地址 | `server.listen` 或环境变量 `LISTEN` | `deploy/docker-compose.yml` 的 `environment.LISTEN` |
 | 缓存目录 | `cache.dir`，建议 `/var/cache/regway` | 卷挂载 `./cache:/cache`，对应 `CACHE_DIR=/cache` |
 | 配置文件 | 放 `/etc/regway/config.yaml`，`CONFIG_FILE` 指定 | 卷挂载 `./config.yaml:/etc/regway/config.yaml:ro` |
 | TLS 证书 | 直接放服务器路径 | 需额外卷挂载证书目录 |
@@ -348,7 +350,7 @@ sudo chmod +x /usr/local/bin/regway
 
 # 准备配置（可选）
 sudo mkdir -p /etc/regway
-sudo cp config.example.yaml /etc/regway/config.yaml
+sudo cp deploy/config.example.yaml /etc/regway/config.yaml
 # 按需编辑：sudo nano /etc/regway/config.yaml
 
 # 准备缓存目录（建议大容量云盘）
@@ -383,16 +385,16 @@ journalctl -u regway -f              # 查看启动日志与请求日志
 
 ```bash
 git clone https://github.com/<你的仓库>/regway.git
-cd regway
+cd regway/deploy
 
 # 准备配置（可选）
-cp config.example.yaml config.yaml
+cp deploy/config.example.yaml config.yaml
 # 按需编辑：nano config.yaml
 ```
 
 #### 步骤 2：修改镜像地址（关键）
 
-> ⚠️ `docker-compose.yml` 里的 `image: ghcr.io/<your-org>/regway:latest` 是占位符，必须替换为你自己仓库构建成功的镜像地址（如 `ghcr.io/adminlnxl/regway:latest`）。直接使用默认地址会导致 `docker compose up -d` 报找不到镜像。
+> ⚠️ `deploy/docker-compose.yml` 里的 `image: ghcr.io/<your-org>/regway:latest` 是占位符，必须替换为你自己仓库构建成功的镜像地址（如 `ghcr.io/adminlnxl/regway:latest`）。直接使用默认地址会导致 `docker compose up -d` 报找不到镜像。
 
 #### 步骤 3：启动
 
@@ -417,7 +419,7 @@ docker compose up -d
 
 #### 可选：本地构建镜像（不依赖 GitHub 在线镜像）
 
-若你希望临时用本地代码构建（例如验证最新改动），编辑 `docker-compose.yml` 注释掉 `image` 行、取消 `build: .` 注释，然后：
+若你希望临时用本地代码构建（例如验证最新改动），编辑 `deploy/docker-compose.yml`，注释掉 `image` 行、取消 `build` 段注释（其 `context` 指向仓库根目录、`dockerfile` 指向 `build/Dockerfile`），然后：
 
 ```bash
 docker compose up -d --build
@@ -501,6 +503,15 @@ sudo systemctl restart containerd
 sudo ./examples/containerd/setup.sh http://<EIP>:8080
 sudo systemctl restart containerd
 ```
+
+#### `examples/containerd/setup.sh` 作用说明
+
+`examples/containerd/setup.sh` 是一个**可选的一键辅助脚本**，用于 K8s / containerd 节点。它的作用是：为上面手动配置涉及的 **8 个主流上游**自动生成 `hosts.toml`，把镜像拉取请求指向 regway，省去逐个手写。
+
+- 它内部维护的上游列表：`docker.io`、`k8s.gcr.io`、`registry.k8s.io`、`gcr.io`、`ghcr.io`、`quay.io`、`mcr.microsoft.com`、`public.ecr.aws`。
+- 用法：`./examples/containerd/setup.sh http://<EIP>:8080`（`<EIP>:8080` 替换为你的代理地址）。
+- 执行后会在 `/etc/containerd/certs.d/<registry>/hosts.toml` 写入配置，最后提示 `systemctl restart containerd`。
+- 如果你只想加速部分上游，完全可以只用上文「6.2 手动配置」的方式，不依赖此脚本；脚本只是便利性工具，不影响 regway 服务本身。
 
 ### 6.3 验证加速效果
 

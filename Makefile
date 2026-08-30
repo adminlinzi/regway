@@ -35,4 +35,4 @@ clean:
 	rm -f $(BINARY)
 
 docker:
-	docker build -t $(BINARY):$(VERSION) .
+	docker build -f build/Dockerfile -t $(BINARY):$(VERSION) .

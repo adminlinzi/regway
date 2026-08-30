@@ -1,12 +1,12 @@
-# 本地运行时产物（不入库）
-/cache/
-/dist/
+# 本地运行时产物（不入库，任意位置均忽略）
+cache/
+dist/
 .env
 config.yaml
 
 # 本地 Go 工具链与构建产物（不入库）
 /go/
-go1.23.4.zip
+go1.*.zip
 /regway
 
 # 编辑器 / 系统

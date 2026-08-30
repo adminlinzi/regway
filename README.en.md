@@ -15,7 +15,7 @@ A container image pull-through proxy deployed on an **overseas cloud host**, so 
 
 ```bash
 git clone https://github.com/<your-org>/regway.git
-cd regway
+cd regway/deploy
 cp config.example.yaml config.yaml
 docker compose up -d
 curl http://localhost:8080/healthz   # -> ok

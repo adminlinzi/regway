@@ -5,3 +5,6 @@ dist/
 config.yaml
 *.md
 .github/
+deploy/
+examples/
+docs/

@@ -1,15 +1,14 @@
 # regway
 
-一个部署在**海外云主机**上的容器镜像代理加速服务，让**国内服务器**无需科学上网即可高速拉取 Docker Hub、Kubernetes、GitHub、Quay 等海外镜像仓库的镜像。
-
-- 国内服务器执行 `docker pull <EIP>:8080/busybox:1.38.0` 即可拉到 Docker Hub 原版镜像
-- 或在国内 `daemon.json` 中配置镜像加速地址后，`docker pull busybox:1.38.0` 自动加速
-- K8s 节点通过 containerd `hosts.toml` 配置同样的加速
-- 代码开源、GitHub Actions 自动构建多平台镜像与正式 Release
+一个部署在**海外云主机**上的容器镜像拉取加速服务，让**国内服务器**无需科学上网即可高速拉取 Docker Hub、Kubernetes、GitHub、Quay 等海外镜像仓库的镜像。
 
 ---
 
-## 一、功能特性
+## 一、说明
+
+### 1.1 用途与功能
+
+regway 通过在海外云主机上运行一个 Registry V2 协议的**拉取代理（pull-through proxy）**，把国内服务器的镜像请求转发到海外上游仓库，并在云端完成鉴权、缓存与回传。
 
 | 能力 | 说明 |
 | --- | --- |
@@ -21,12 +20,34 @@
 | HTTP / HTTPS 双协议 | 默认 HTTP（配合 `insecure-registries` 或 `http://` 镜像即用），可挂载证书启用 HTTPS |
 | IP 白名单 | 默认开放，可配置仅允许你的国内服务器 IP/CIDR 访问，防带宽盗用 |
 | Prometheus 监控 | 内置 `/metrics` 端点：拉取数、缓存命中/未命中、回源字节、上游耗时直方图、在途请求、错误数 |
+| 全链路日志 | 记录每条请求的方法、路径、客户端、上游地址、缓存命中/回源状态 |
 | 一键部署 | `docker compose up -d` 即可在海外主机启动 |
-| 自动化发布 | 打 `v*` tag 自动构建多平台镜像推 GHCR、产出二进制 release 资产、自动生成 release notes |
 
----
+### 1.2 环境要求与限制
 
-## 二、工作原理
+**服务端（海外云主机）**
+
+| 项目 | 要求 | 说明 |
+| --- | --- | --- |
+| 地理位置 | 中国大陆以外 | 必须能直连 Docker Hub / ghcr.io 等上游，这是加速的前提 |
+| 公网地址 | 拥有公网 EIP | 国内服务器需要能访问到它 |
+| 操作系统 | 任意 systemd 发行版 | 文档以 Ubuntu 26 LTS 为例 |
+| 容器运行时 | Docker + Docker Compose v2 | 二进制部署方式则不需要 |
+| 端口 | 放行 `8080/TCP` | 建议仅对国内 IP 开放 |
+| 磁盘 | 建议大容量云盘 | 缓存镜像层用，容量决定能缓存多少镜像 |
+
+**客户端（国内服务器）**
+
+- 支持 Docker、containerd（K8s 节点）、Podman。
+- HTTP 模式下必须把代理地址配置为 **insecure registry**（否则客户端会尝试 HTTPS 导致超时或 x509 错误）。
+
+**已知限制**
+
+- 仅加速**拉取（pull）**，不支持推送（push），也不支持 `docker search`。
+- 上游私有仓库需要显式配置 `upstreams` 并注入凭证。
+- 缓存淘汰按 LRU 执行，容量不足时较早缓存的镜像层会被清理并重新回源。
+
+### 1.3 工作原理
 
 ```
 国内 docker daemon ──HTTP──▶  海外 regway  ──HTTPS──▶  上游仓库
@@ -46,103 +67,38 @@
 
 ---
 
-## 三、快速开始（海外主机）
+## 二、快速开始（HTTP + EIP，最快跑通）
+
+本节用最简单的方式：**海外主机直接用 EIP + HTTP**，国内侧配置后即可拉取。想用 HTTPS、域名、自定义端口等，见「四、自定义部署」。
+
+> 变量约定：`<EIP>` = 你的海外主机公网 IP；代理端口默认 `8080`。
+
+### 2.1 服务端快速部署（海外主机）
 
 ```bash
 # 1. 取代码
 git clone https://github.com/<your-org>/regway.git
-cd regway
+cd regway/deploy
 
-# 2.（可选）准备配置
-cp config.example.yaml config.yaml
+# 2. 修改镜像地址（关键）
+#    编辑当前目录下的 docker-compose.yml（位于 deploy/），把占位镜像改成你自己仓库构建成功的镜像：
+#      image: ghcr.io/<你的GitHub用户名或组织>/regway:latest
+#    未替换会导致 docker compose up -d 报找不到镜像。
 
-# 3. 修改镜像地址（关键）
-# docker-compose.yml 中默认是 ghcr.io/<your-org>/regway:latest
-# 请替换 <your-org> 为你的 GitHub 用户名或组织名，
-# 并确保已通过 Actions 构建推送对应镜像（README 下方有发布流程）。
-# 若未替换，docker compose up -d 会报找不到镜像。
-
-# 4. 启动
+# 3. 启动
 docker compose up -d
 
-# 5. 健康检查
-curl http://localhost:8080/healthz   # -> ok
+# 4. 健康检查
+curl http://localhost:8080/healthz   # 期望输出 ok
 ```
 
-镜像默认从 GHCR 拉取。首次部署前必须先完成一次 GitHub Actions 构建，或编辑 `docker-compose.yml` 取消 `build: .` 注释改为本地构建。
+服务端启动完成。默认即为 HTTP 模式，无需额外配置。
 
----
+### 2.2 用户侧配置使用（国内服务器）
 
-## 四、配置说明
+以下三种客户端**任选其一**，按你的实际环境选择。
 
-配置以 `config.yaml` 为主，**敏感项（Docker Hub 凭证）通过环境变量注入**，不写入文件。所有字段均可省略，省略即使用内置默认值。
-
-```yaml
-server:
-  listen: ":8080"
-  tls:
-    enabled: false
-    cert_file: ""
-    key_file: ""
-
-cache:
-  enabled: true
-  dir: "./cache"
-  max_size_mb: 10240
-  manifest_ttl_minutes: 60
-
-upstreams:
-  # - name: "registry.example.com"
-  #   registry: "registry.example.com"
-
-allowlist:
-  # - "203.0.113.10"
-  # - "10.0.0.0/8"
-```
-
-字段含义详见 [docs/configuration.md](docs/configuration.md)。
-
-环境变量覆盖：
-
-| 变量 | 作用 |
-| --- | --- |
-| `CONFIG_FILE` | 指定配置文件路径 |
-| `LISTEN` | 覆盖监听地址 |
-| `CACHE_DIR` | 覆盖缓存目录 |
-| `CACHE_MAX_SIZE_MB` | 覆盖缓存上限 |
-| `DOCKERHUB_USERNAME` / `DOCKERHUB_PASSWORD` | Docker Hub 账号/Token，提升限额 |
-| `DMP_AUTH_<NAME>_USER` / `DMP_AUTH_<NAME>_PASS` | 任意上游的账号/密码（`<NAME>` 为上游 name，点等非法字符替换为 `_`，如 `DOCKER_IO`） |
-| `METRICS_ENABLED` / `METRICS_PATH` | 覆盖 Prometheus 指标端点开关与路径 |
-
----
-
-## 五、部署
-
-完整部署步骤（海外云主机准备、防火墙、HTTPS、systemd 备选方案）见 [docs/deployment.md](docs/deployment.md)。
-
-最小步骤：
-
-1. 海外主机开放入站 `8080/TCP`（建议仅对你的国内 IP 开放，或配合 `allowlist`）。
-2. `docker compose up -d` 启动服务。
-3. 验证：`curl http://<EIP>:8080/healthz`。
-
----
-
-## 六、使用方法
-
-### 6.1 方式 A：显式指定代理仓库（Docker）
-
-国内服务器直接把镜像名前缀写成 `EIP:8080`：
-
-```bash
-docker pull <EIP>:8080/busybox:1.38.0
-docker pull <EIP>:8080/k8s.gcr.io/pause:3.9
-docker pull <EIP>:8080/ghcr.io/user/repo:tag
-```
-
-> 注意：Docker 把 `EIP:8080` 视为一个 registry。默认走 HTTP 时，需把该地址加入 `insecure-registries`（见下）。
-
-### 6.2 方式 B：配置 daemon.json 镜像加速（Docker）
+#### 方式一：Docker
 
 编辑 `/etc/docker/daemon.json`：
 
@@ -153,95 +109,149 @@ docker pull <EIP>:8080/ghcr.io/user/repo:tag
 }
 ```
 
-> ⚠️ `insecure-registries` 里只写 `<EIP>:8080`，不要写 `0.0.0.0` 之类无效地址，否则整个配置不生效、Docker 仍用 HTTPS 导致超时。
-
 ```bash
 sudo systemctl restart docker
+docker info | grep -A 5 "Insecure Registries"   # 确认输出包含 <EIP>:8080
 ```
 
-重启后，`docker pull busybox:1.38.0` 会自动经代理加速（代理自动补 `library/`）。
-
-若启用 HTTPS，把 `http://` 换成 `https://`，并确保证书受信任（自签仍需 `insecure-registries` 或把 CA 加入系统信任链）。
-
-### 6.3 K8s / containerd 节点加速
-
-在 K8s 节点上，为各上游配置 containerd 镜像（`hosts.toml`，k8s 1.20+ 推荐，无需改 kubelet）：
+拉取镜像：
 
 ```bash
-# 以 Docker Hub 为例
+# 自动经 mirror 加速
+docker pull busybox:1.38.0
+
+# 或显式指定代理前缀
+docker pull <EIP>:8080/busybox:1.38.0
+docker pull <EIP>:8080/k8s.gcr.io/pause:3.9
+docker pull <EIP>:8080/ghcr.io/user/repo:tag
+```
+
+> ⚠️ `insecure-registries` 里只写 `<EIP>:8080`，**不要写 `0.0.0.0` 之类无效地址**，否则整个配置不生效、Docker 仍走 HTTPS 导致超时。
+
+#### 方式二：containerd（K8s 节点）
+
+为需要加速的上游创建 `hosts.toml`：
+
+```bash
+# Docker Hub
 sudo mkdir -p /etc/containerd/certs.d/docker.io
 sudo tee /etc/containerd/certs.d/docker.io/hosts.toml > /dev/null <<'EOF'
 server = "https://registry-1.docker.io"
 [host."http://<EIP>:8080"]
   capabilities = ["pull"]
 EOF
-```
 
-其它上游同理，例如 k8s.gcr.io：
-
-```bash
+# Kubernetes 上游
 sudo mkdir -p /etc/containerd/certs.d/k8s.gcr.io
 sudo tee /etc/containerd/certs.d/k8s.gcr.io/hosts.toml > /dev/null <<'EOF'
 server = "https://registry.k8s.io"
 [host."http://<EIP>:8080"]
   capabilities = ["pull"]
 EOF
+
+sudo systemctl restart containerd
 ```
 
-> 简写：把所有上游都指向同一个代理时，也可只为 `docker.io` 配 mirror，多数 K8s 镜像经此加速；需要拉取 `k8s.gcr.io`/`ghcr.io` 等时再分别加 `hosts.toml`。
-> 改完无需重启节点，containerd 会即时生效（必要时 `systemctl restart containerd`）。
+拉取镜像：
 
-更详细的 Docker / K8s / containerd 配置见 [docs/usage.md](docs/usage.md)。
+```bash
+# containerd
+ctr images pull --plain-http <EIP>:8080/library/busybox:1.38.0
 
-### 6.4 监控（Prometheus）
+# crictl（K8s 节点常用）
+crictl pull <EIP>:8080/library/busybox:1.38.0
 
-服务内置 `/metrics` 端点（默认开启，可用 `server.metrics` 关闭或改路径），输出原生 Prometheus 文本格式，可被 Prometheus / VictoriaMetrics 直接抓取：
+# 配置了 hosts.toml 后，Pod 里直接写 docker.io/library/xxx 即可自动加速
+```
 
-- `dmp_pulls_total{upstream,type}`：拉取请求数
-- `dmp_cache_hits_total` / `dmp_cache_misses_total`：缓存命中 / 回源次数（命中率 = 命中 / (命中+未命中)）
-- `dmp_cache_bytes_total`：回源落盘累计字节
-- `dmp_upstream_request_duration_seconds{upstream}`：上游耗时直方图
-- `dmp_active_requests` / `dmp_errors_total{stage}`：在途请求与错误数
+仓库也提供一键脚本，自动为 8 个主流上游生成配置：
 
-抓取配置与指标详解见 [docs/deployment.md](docs/deployment.md) 的「监控」一节。
+```bash
+sudo ./examples/containerd/setup.sh http://<EIP>:8080
+sudo systemctl restart containerd
+```
+
+#### 方式三：Podman
+
+**方式 A：显式拉取**（HTTP 需加 `--tls-verify=false`）
+
+```bash
+podman pull --tls-verify=false <EIP>:8080/busybox:1.38.0
+```
+
+**方式 B：配置镜像加速（推荐，之后无需每次加参数）**
+
+```bash
+sudo tee /etc/containers/registries.conf.d/regway.conf > /dev/null <<'EOF'
+[[registry]]
+prefix = "docker.io"
+location = "registry-1.docker.io"
+
+[[registry.mirror]]
+location = "<EIP>:8080"
+insecure = true
+EOF
+```
+
+之后直接拉取即可自动加速：
+
+```bash
+podman pull busybox:1.38.0
+```
+
+> rootless 模式下配置文件路径为 `~/.config/containers/registries.conf.d/`。
+
+### 2.3 验证
+
+国内侧拉取后，在海外主机查看日志，应看到请求记录：
+
+```bash
+docker compose logs -f
+```
+
+```text
+[startup] config=/etc/regway/config.yaml log_access=true tls=false
+ACCESS HEAD /v2/library/busybox/manifests/1.38.0 ...
+[proxy] manifest repo=busybox ref=1.38.0 upstream=registry-1.docker.io upRepo=library/busybox
+[proxy] blob repo=busybox digest=sha256:... upstream=registry-1.docker.io upRepo=library/busybox
+```
+
+第二次拉取同一镜像会命中缓存，速度明显更快。
+
+> 三种客户端的纯配置速查（省略原理、只给可复制片段与对比表）见 [docs/usage.md](docs/usage.md)。
 
 ---
 
-## 七、安全说明
+## 三、配置说明
+
+全部配置项、HTTP / HTTPS 完整示例、路由规则与环境变量，详见 [docs/configuration.md](docs/configuration.md)。
+
+---
+
+## 四、自定义部署
+
+环境准备、二进制 + systemd 部署、Docker Compose 部署、HTTPS 与域名配置、使用方法、运维与排错，详见 [docs/deployment.md](docs/deployment.md)。
+
+---
+
+## 五、安全说明
 
 - 服务暴露在公网 EIP 上，**默认允许所有人使用**，存在被第三方蹭带宽的风险。建议：
   - 在 `config.yaml` 的 `allowlist` 填写你国内服务器的 IP/CIDR；或
   - 在云防火墙仅对国内 IP 开放 8080 端口。
 - 镜像内容按 digest 校验，HTTP 明文下难以被篡改注入（digest 不匹配时客户端会拒绝）。
 - 启用 HTTPS 可进一步防中间人，但需要你为 EIP 绑定域名并配置证书（修改 `server.tls`）。
+- Docker Hub 凭证等敏感项只通过环境变量注入，不写入配置文件。
 
 ---
 
-## 八、开发与 CI
+## 六、开发
 
-项目提供 `Makefile` 统一管理构建、测试、打包：
-
-```bash
-make build   # 编译二进制（注入版本/Commit/Date，输出 ./regway）
-make test    # 运行全部单元测试（go test ./...）
-make vet     # 静态检查（go vet ./...）
-make run     # 以 config.yaml 直接运行
-make docker  # 构建本地镜像 regway:<version>
-make clean   # 删除编译产物
-```
-
-- 本地运行：`go run . -config config.yaml`
-- 单元测试：`go test ./...`
-- 打 tag 发布：`git tag v1.0.0 && git push origin v1.0.0`
-  - Actions 自动构建 `linux/amd64` + `linux/arm64` 镜像推送到 `ghcr.io/<org>/regway`；
-  - 同时产出二进制 release 资产并自动生成 release notes；
-  - 二进制与镜像 tag 均对齐 `v1.0.0`。
-
-详见 [docs/deployment.md](docs/deployment.md) 的部署章节。
+开发环境搭建、代码架构、测试与调试、CI/CD 与发布流程，详见 [docs/development.md](docs/development.md)。
 
 ---
 
-## 九、常见问题
+## 七、常见问题
 
 **Q：为什么 `docker pull <EIP>:8080/busybox` 报 x509 / 超时 / 要求登录？**
 A：默认 HTTP。需在 `/etc/docker/daemon.json` 加入 `"insecure-registries": ["<EIP>:8080"]` 后重启 docker；**不要**把 `"0.0.0.0"` 等无效地址写进该数组，否则 Docker 仍走 HTTPS 导致超时。
