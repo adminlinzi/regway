@@ -45,6 +45,12 @@ server = "https://registry-1.docker.io"
 
 See [docs/configuration.md](docs/configuration.md). Sensitive values (Docker Hub credentials) are injected via environment variables, not written to YAML.
 
+## Security
+
+- **Only configured registries are proxied.** regway forwards only the 8 built-in upstreams plus any you explicitly list in `upstreams`. Unknown registries are rejected with `404`, so the service can never be abused as an open proxy / SSRF pivot (e.g. to reach `169.254.169.254` or internal addresses). Add a registry to `upstreams` if you need to proxy it.
+- **Strict blob digest validation.** Digests are validated against the OCI format before any cache write; malformed digests (including path-traversal attempts like `sha256:../../etc/passwd`) are rejected with `400` and never touch disk.
+- **IP allowlist + proxy-header trust.** `allowlist` restricts clients by IP/CIDR; `trust_proxy_headers` defaults to `false` (safe for direct exposure) and should only be enabled behind a trusted reverse proxy. Recommended: cloud security group + `allowlist` + `trust_proxy_headers` only behind a trusted proxy.
+
 ## License
 
 [MIT](LICENSE)

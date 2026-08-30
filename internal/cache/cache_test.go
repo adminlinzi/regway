@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,8 +33,8 @@ func TestBlobCache(t *testing.T) {
 	}
 }
 
-func TestBlobCacheBestEffortOnWriteError(t *testing.T) {
-	// 非法 digest 无法缓存，但仍应把数据透传给客户端
+func TestBlobCacheInvalidDigestPassthrough(t *testing.T) {
+	// 非法 digest 无法缓存，但仍应把数据透传给客户端（不写盘、不穿越）
 	dir := t.TempDir()
 	c := New(true, dir, 10)
 	var sink bytes.Buffer
@@ -43,6 +44,47 @@ func TestBlobCacheBestEffortOnWriteError(t *testing.T) {
 	}
 	if sink.String() != "data" {
 		t.Fatalf("client should still receive data, got %q", sink.String())
+	}
+}
+
+func TestIsValidDigest(t *testing.T) {
+	valid := []string{
+		"sha256:abc123",
+		"sha256:" + strings.Repeat("a", 64),
+		"sha512:" + strings.Repeat("a", 128),
+	}
+	invalid := []string{
+		"",
+		"not-a-digest",
+		"sha256:../../etc/passwd",
+		"sha256:..",
+		"/../etc/passwd",
+		"SHA256:abc",
+		"sha256:",
+		":abc",
+	}
+	for _, d := range valid {
+		if !IsValidDigest(d) {
+			t.Errorf("IsValidDigest(%q) = false, want true", d)
+		}
+	}
+	for _, d := range invalid {
+		if IsValidDigest(d) {
+			t.Errorf("IsValidDigest(%q) = true, want false", d)
+		}
+	}
+}
+
+func TestBlobPathTraversalRejected(t *testing.T) {
+	dir := t.TempDir()
+	c := New(true, dir, 10)
+	evil := "sha256:../../../../etc/passwd"
+	if _, err := c.blobPath(evil); err == nil {
+		t.Fatal("blobPath should reject traversal digest")
+	}
+	// 即使绕过正则，insidedir 兜底也必须拦截
+	if _, err := c.blobPath("sha256:.."); err == nil {
+		t.Fatal("blobPath should reject '..' digest")
 	}
 }
 

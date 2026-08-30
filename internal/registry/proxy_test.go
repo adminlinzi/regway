@@ -71,12 +71,66 @@ func TestAllowedList(t *testing.T) {
 	}
 }
 
-func TestAllowedXForwardedFor(t *testing.T) {
+// 默认（trust_proxy_headers=false，直连暴露）：X-Forwarded-For 不被信任，
+// 必须按 TCP 对端 RemoteAddr 判定，避免伪造代理头绕过白名单。
+func TestAllowedXForwardedForDefaultUntrusted(t *testing.T) {
+	// RemoteAddr 不在白名单，XFF 指向白名单 IP，但默认不应被采纳 -> 拒绝
 	p := NewProxy(&config.Config{Allowlist: []string{"203.0.113.10"}}, cache.New(false, "", 0), metrics.New())
 	r := httptest.NewRequest(http.MethodGet, "/v2/", nil)
-	r.RemoteAddr = "10.0.0.1:1111"
+	r.RemoteAddr = "192.0.2.5:9999"
+	r.Header.Set("X-Forwarded-For", "203.0.113.10")
+	if p.allowed(r) {
+		t.Error("X-Forwarded-For must NOT be honored when trust_proxy_headers is false")
+	}
+}
+
+// 显式开启 trust_proxy_headers=true（位于可信反向代理之后）：X-Forwarded-For 被采纳。
+func TestAllowedXForwardedForTrusted(t *testing.T) {
+	p := NewProxy(&config.Config{
+		Allowlist: []string{"203.0.113.10"},
+		Server:    config.ServerConfig{TrustProxyHeaders: true},
+	}, cache.New(false, "", 0), metrics.New())
+	r := httptest.NewRequest(http.MethodGet, "/v2/", nil)
+	r.RemoteAddr = "192.0.2.5:9999"
 	r.Header.Set("X-Forwarded-For", "203.0.113.10")
 	if !p.allowed(r) {
-		t.Error("X-Forwarded-For IP should be honored")
+		t.Error("X-Forwarded-For should be honored when trust_proxy_headers is true")
+	}
+}
+
+// Fix A：未知注册域必须返回 404，不得代为代理（开放代理 / SSRF 防护）。
+func TestServeHTTPUnknownRegistry(t *testing.T) {
+	p := NewProxy(&config.Config{}, cache.New(false, "", 0), metrics.New())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v2/unknown.registry.io/foo/blobs/sha256:abc123", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("unknown registry status = %d, want 404", rec.Code)
+	}
+}
+
+// Fix A：SSRF 向量（云元数据 / 内网）命中 blob 处理器时仍必须返回 404，
+// 不得代为向上游（如 169.254.169.254 元数据服务）发起请求。
+func TestServeHTTPSSRFVectorRejected(t *testing.T) {
+	p := NewProxy(&config.Config{}, cache.New(false, "", 0), metrics.New())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v2/169.254.169.254:8080/library/busybox/blobs/sha256:abc123", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("SSRF vector status = %d, want 404", rec.Code)
+	}
+}
+
+// Fix B：非法 digest 必须返回 400，不得写入缓存或造成路径穿越。
+func TestServeHTTPInvalidDigest(t *testing.T) {
+	p := NewProxy(&config.Config{}, cache.New(false, "", 0), metrics.New())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v2/library/busybox/blobs/sha256:../../etc/passwd", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid digest status = %d, want 400", rec.Code)
 	}
 }

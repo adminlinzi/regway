@@ -4,6 +4,7 @@
 server:
   listen: ":8080"          # 监听地址，容器内需监听 0.0.0.0
   log_access: true         # 是否打印 HTTP 访问日志与代理处理日志
+  trust_proxy_headers: false   # 是否信任 X-Forwarded-For / X-Real-IP 取客户端 IP。仅当位于可信反向代理之后才设 true；直连暴露务必保持 false（否则 XFF 可被伪造绕过 IP 白名单）
   tls:
     enabled: false         # 是否启用 HTTPS
     cert_file: ""          # 证书路径（启用 HTTPS 时必填）
@@ -24,6 +25,9 @@ cache:
 #   ghcr.io / quay.io / mcr.microsoft.com / public.ecr.aws
 # 可在下方追加私有 / 自定义上游；name 即镜像名中的「注册域」部分，
 # registry 为实际 API 主机。同名条目会覆盖默认值。
+# 安全：regway 只代理「内置默认 + 此处显式配置」的注册域；
+# 任何未配置的注册域都会被拒绝（404），不会被当作开放代理转发（防 SSRF）。
+# 需要代理新 registry 时，请务必在此追加。
 upstreams:
   # - name: "registry.example.com"
   #   registry: "registry.example.com"

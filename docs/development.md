@@ -225,10 +225,10 @@ go test ./... -coverprofile=cover.out && go tool cover -html=cover.out
 
 | 包 | 测试文件 | 覆盖内容 |
 | --- | --- | --- |
-| `internal/registry` | `router_test.go` | 路由解析：Docker Hub 单段/多段、注册域识别 |
-| `internal/registry` | `proxy_test.go` | 路径正则：manifest / blob / tags 三类路径解析 |
+| `internal/registry` | `router_test.go` | 路由解析：Docker Hub 单段/多段、注册域识别、**未知注册域拒绝（SSRF 防护）** |
+| `internal/registry` | `proxy_test.go` | 路径正则、IP 白名单、**未知注册域/SSRF 向量返回 404、非法 digest 返回 400** |
 | `internal/registry` | `upstream_test.go` | `WWW-Authenticate` Bearer 挑战头解析 |
-| `internal/cache` | `cache_test.go` | 缓存 key 生成与读写 |
+| `internal/cache` | `cache_test.go` | 缓存读写、**digest 校验与 blob 路径穿越拒绝**（`IsValidDigest` / `blobPath`） |
 | `internal/config` | `config_test.go` | 配置默认值与环境变量注入 |
 | `internal/metrics` | `metrics_test.go` | 指标累加与文本格式输出 |
 
@@ -277,7 +277,8 @@ HTTP 请求 (GET/HEAD /v2/<repo>/manifests/<ref>)
         ├─ 正则匹配路径 → handleTags / handleManifest / handleBlob
         │
         └─ 以 manifest 为例：
-             ├─ router.Resolve(repo) → (Upstream, upRepo)
+             ├─ router.Resolve(repo) → (Upstream, upRepo, err)
+             │    └─ err != nil（未知注册域）→ 返回 404，不向上游转发（防开放代理 / SSRF）
              ├─ HEAD：直接透传上游（不缓存）
              ├─ GET：查缓存
              │    ├─ 命中 → 直接返回，IncCacheHit
@@ -292,14 +293,14 @@ HTTP 请求 (GET/HEAD /v2/<repo>/manifests/<ref>)
 
 #### 路由解析（`router.go`）
 
-规则：路径首个分段**含 `.`** 或命中已配置上游 → 视为注册域；否则视为 Docker Hub（单段自动补 `library/`）。
+规则：路径首个分段**命中内置 / 已配置上游** → 视为注册域；含 `.` 但**未配置** → **拒绝（404）**；否则视为 Docker Hub（单段自动补 `library/`）。
 
 | 输入 | 解析结果 |
 | --- | --- |
 | `busybox` | `docker.io` + `library/busybox` |
 | `user/repo` | `docker.io` + `user/repo` |
 | `k8s.gcr.io/pause` | `registry.k8s.io` + `pause` |
-| 未知但含点的域 | best-effort 当作其自身注册域 |
+| `unknown.registry.io/foo` | **拒绝（404）**，必须在 `upstreams` 配置后才代理 |
 
 #### Bearer 鉴权（`upstream.go`）
 
@@ -311,6 +312,8 @@ HTTP 请求 (GET/HEAD /v2/<repo>/manifests/<ref>)
 #### 缓存策略（`cache.go`）
 
 - **blob（镜像层）**：按 `sha256:<hex>` 永久缓存，不受 TTL 影响（内容寻址，不可变）。
+- **digest 强校验**：写入前 `cache.IsValidDigest` 按 OCI 规范 `^[a-z0-9]+:[a-zA-Z0-9=_-]+$` 校验，
+  非法 digest（含 `../` 穿越）在 `blobPath` 阶段直接报错，HTTP 层返回 400，绝不落盘、绝不穿越。
 - **manifest**：带 TTL（默认 60 分钟），因为 tag 可移动。
 - **淘汰**：超过 `max_size_mb` 时按 LRU（最近最少访问）淘汰 blob。
 - 写入走流式（`PutBlobStream`），边下边传给客户端边落盘，不占用额外内存。

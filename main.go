@@ -76,7 +76,7 @@ func main() {
 
 // printStartupSummary 在启动时打印配置摘要，便于排查。
 func printStartupSummary(cfg *config.Config, cfgPath string) {
-	log.Printf("[startup] config=%s log_access=%v tls=%v", cfgPath, cfg.Server.LogAccess, cfg.Server.TLS.Enabled)
+	log.Printf("[startup] config=%s log_access=%v tls=%v trust_proxy_headers=%v", cfgPath, cfg.Server.LogAccess, cfg.Server.TLS.Enabled, cfg.Server.TrustProxyHeaders)
 	log.Printf("[startup] cache enabled=%v dir=%s max_size_mb=%d", cfg.Cache.Enabled, cfg.Cache.Dir, cfg.Cache.MaxSizeMB)
 	log.Printf("[startup] upstreams=%d allowlist=%d metrics=%s",
 		len(cfg.Upstreams), len(cfg.Allowlist), func() string {

@@ -29,6 +29,10 @@ type ServerConfig struct {
 	TLS       TLSConfig     `yaml:"tls"`
 	Metrics   MetricsConfig `yaml:"metrics"`
 	LogAccess bool          `yaml:"log_access"`
+	// TrustProxyHeaders 为 true 时，才从 X-Forwarded-For / X-Real-IP 取客户端 IP。
+	// 仅当 regway 位于可信反向代理之后（代理会覆盖客户端伪造的 XFF）时才应开启；
+	// 直连暴露时务必保持 false，否则攻击者可伪造这些头绕过 IP 白名单。
+	TrustProxyHeaders bool `yaml:"trust_proxy_headers"`
 }
 
 // MetricsConfig 描述 Prometheus 指标端点。
@@ -46,10 +50,10 @@ type TLSConfig struct {
 
 // CacheConfig 描述磁盘缓存。
 type CacheConfig struct {
-	Enabled        bool  `yaml:"enabled"`
+	Enabled        bool   `yaml:"enabled"`
 	Dir            string `yaml:"dir"`
-	MaxSizeMB      int64 `yaml:"max_size_mb"`
-	ManifestTTLMin int   `yaml:"manifest_ttl_minutes"`
+	MaxSizeMB      int64  `yaml:"max_size_mb"`
+	ManifestTTLMin int    `yaml:"manifest_ttl_minutes"`
 }
 
 // UpstreamConfig 描述一个上游仓库。
@@ -98,9 +102,10 @@ func ResolvePath(flagPath string) string {
 func Load(path string) (*Config, error) {
 	cfg := &Config{
 		Server: ServerConfig{
-			Listen:    ":8080",
-			LogAccess: true,
-			Metrics:   MetricsConfig{Enabled: true, Path: "/metrics"},
+			Listen:            ":8080",
+			LogAccess:         true,
+			TrustProxyHeaders: false,
+			Metrics:           MetricsConfig{Enabled: true, Path: "/metrics"},
 		},
 		Cache: CacheConfig{
 			Enabled:        true,
@@ -149,6 +154,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("LOG_ACCESS"); v != "" {
 		cfg.Server.LogAccess = v == "true" || v == "1"
+	}
+	if v := os.Getenv("TRUST_PROXY_HEADERS"); v != "" {
+		cfg.Server.TrustProxyHeaders = v == "true" || v == "1"
 	}
 
 	// 1) Docker Hub 便捷别名

@@ -152,7 +152,7 @@ type Metrics struct {
 	cacheHits    Counter
 	cacheMiss    Counter
 	cacheBytes   Counter
-	errors       *labeledCounter // 标签 stage
+	errors       *labeledCounter   // 标签 stage
 	latency      *labeledHistogram // 标签 upstream
 	active       Gauge
 	buildVersion string

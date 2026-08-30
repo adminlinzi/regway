@@ -67,10 +67,26 @@ upstreams:
 
 同名条目会覆盖默认值。
 
+> **安全模型（重要）**：regway 只代理「内置默认列表 + 你显式配置的 `upstreams`」中的注册域。
+> 任何**未配置**的注册域（即便在镜像名里写成 `host/repo` 形式）都会被**拒绝（返回 404）**，
+> 不会像早期版本那样「best-effort 代为转发」。这是为防止本服务被当作**开放代理 / SSRF 跳板**
+> （例如被用来访问云厂商元数据服务 `169.254.169.254`、内网地址等）。
+> 因此：**需要代理某个新 registry，请务必在 `upstreams` 中显式追加**，否则请求会被 404 拒绝。
+
 ### allowlist
 
 - 留空：允许所有来源（注意带宽盗用风险）。
 - 填写：仅允许列表内的 IPv4/IPv6 或 CIDR 访问，其余直接返回 403。
+
+### trust_proxy_headers（IP 白名单相关，安全敏感）
+
+- 作用：控制 IP 白名单判定时**是否信任**客户端发来的 `X-Forwarded-For` / `X-Real-IP` 头。
+- 默认值：`false`（安全）。直连暴露时务必保持 `false`，此时一律按 TCP 对端地址（`RemoteAddr`）判定，伪造的代理头无法绕过白名单。
+- 仅当 regway 位于**可信反向代理 / 负载均衡之后**（代理会覆盖客户端伪造的 `X-Forwarded-For`，并写入真实客户端 IP）时才设 `true`。
+- 如果前置是 LB 导致所有来源 IP 都收敛成 LB 的 IP，则必须开启此项 + 在可信代理后才信任 `XFF`，否则白名单会失效。
+- 对应环境变量：`TRUST_PROXY_HEADERS=true|false`。
+
+> 建议组合：云安全组（或防火墙）做网络层主防线 + regway `allowlist` 做应用层纵深；`trust_proxy_headers` 仅在确认处于可信代理之后才开启。
 
 ---
 
@@ -255,8 +271,13 @@ docker pull mirror.example.com:8443/busybox:1.38.0
 | `EIP/docker.io/user/repo` | Docker Hub `user/repo` |
 | `EIP/k8s.gcr.io/pause:3.9` | `registry.k8s.io/pause` |
 | `EIP/ghcr.io/user/repo:tag` | `ghcr.io/user/repo` |
+| `EIP/unknown.registry.io/foo` | **拒绝（404，未配置的注册域不代理）** |
 
-规则：首个分段含 `.` 或命中已配置上游 → 视为注册域，其余为上游仓库名；否则视为 Docker Hub（单段自动补 `library/`）。
+规则：
+
+- 首个分段**命中内置 / 已配置上游** → 视为注册域，其余为上游仓库名。
+- 首个分段含 `.` 但**未配置** → **拒绝代理（返回 404）**，不向上游转发（防开放代理 / SSRF）。
+- 首个分段**不含 `.`** → 视为 Docker Hub（单段自动补 `library/`）。
 
 ---
 
@@ -323,3 +344,36 @@ cache:
 allowlist:
   - "203.0.113.0/24"
 ```
+
+---
+
+## 8. 安全加固说明
+
+regway 在设计上默认「安全优先」。以下是与部署安全相关的关键加固项，建议部署前通读。
+
+### 8.1 仅代理已配置的注册域（防开放代理 / SSRF）
+
+- 代理只转发**内置 8 个默认上游**与**你在 `upstreams` 中显式配置**的注册域。
+- 任何未配置的注册域（含点的未知主机）一律**拒绝，返回 404**，不会代为向上游发起请求。
+- 这一限制消除了「开放代理 / SSRF 跳板」风险：否则攻击者可借未知主机让本服务访问任意
+  HTTPS 端点，例如云厂商元数据服务 `169.254.169.254`、内网地址 `192.168.x.x` 等。
+- **部署影响**：若需代理某个新 registry（私有 Harbor、自建仓库等），必须在 `upstreams` 中追加，
+  否则请求会被 404 拒绝。这是预期的安全行为，不是故障。
+
+### 8.2 blob digest 强制校验（防路径穿越）
+
+- 缓存写入前，blob 的 digest 会按 OCI 规范严格校验：`^[a-z0-9]+:[a-zA-Z0-9=_-]+$`。
+- 该正则天然排除 `/` 与 `..`，并在此之外额外做「最终路径必须位于缓存目录内」的兜底校验。
+- 任何非法 digest（如 `sha256:../../etc/passwd`）在 HTTP 层直接返回 **400**，
+  既不会写入磁盘，也绝无路径穿越可能。
+- 校验函数 `cache.IsValidDigest` 同时被传输层（`proxy.handleBlob`）与缓存层（`cache.blobPath`）
+  复用，形成**双层拦截**。
+
+### 8.3 IP 白名单与代理头信任（防御纵深）
+
+- `allowlist`：应用层 IP/CIDR 白名单，未命中返回 403。
+- `trust_proxy_headers`：控制是否信任 `X-Forwarded-For` / `X-Real-IP`。
+  - 默认 `false`（安全）：直连暴露时一律按 TCP 对端地址（`RemoteAddr`）判定，伪造的代理头无法绕过白名单。
+  - 仅当 regway 位于**可信反向代理 / 负载均衡之后**才设 `true`。
+- **推荐组合**：云安全组（网络层主防线）+ `allowlist`（应用层纵深）+ `trust_proxy_headers` 仅在确认处于可信代理之后才开启。
+- 详见上文 `### trust_proxy_headers（IP 白名单相关，安全敏感）` 小节。

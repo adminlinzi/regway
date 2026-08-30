@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -42,12 +43,50 @@ func New(enabled bool, dir string, maxSizeMB int64) *Cache {
 // Enabled 返回缓存是否启用。
 func (c *Cache) Enabled() bool { return c.enabled }
 
+// reDigest 校验 OCI digest 格式：<algorithm>:<encoded>。
+// encoded 仅允许字母、数字及 = _ -，从而天然排除 "/" 与 ".."，
+// 从根本上杜绝把 digest 当作路径穿越载体的可能。
+var reDigest = regexp.MustCompile(`^[a-z0-9]+:[a-zA-Z0-9=_-]+$`)
+
+// IsValidDigest 校验 digest 字符串是否符合 OCI 规范。
+// 该函数同时被传输层（proxy.handleBlob）与缓存层（blobPath）复用，
+// 任何非法 digest 都将被拒绝，避免脏数据写入与本地路径穿越。
+func IsValidDigest(digest string) bool {
+	return reDigest.MatchString(digest)
+}
+
+// insideDir 判断 target 是否严格位于 base 目录内（含 base 自身），
+// 用于路径穿越的兜底校验，防止 "../" 逃逸出缓存根目录。
+func insideDir(base, target string) bool {
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 func (c *Cache) blobPath(digest string) (string, error) {
+	if !IsValidDigest(digest) {
+		return "", fmt.Errorf("非法 digest: %s", digest)
+	}
 	parts := strings.SplitN(digest, ":", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return "", fmt.Errorf("非法 digest: %s", digest)
 	}
-	return filepath.Join(c.dir, "blobs", parts[0], parts[1]), nil
+	p := filepath.Join(c.dir, "blobs", parts[0], parts[1])
+	// 防御兜底：最终路径必须严格位于缓存目录内
+	if !insideDir(c.dir, p) {
+		return "", fmt.Errorf("digest 越界: %s", digest)
+	}
+	return p, nil
 }
 
 func safeName(s string) string {

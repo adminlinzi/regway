@@ -25,7 +25,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27'
+          go-version: '1.27.0'
+          cache: true
       - name: Build linux binary
         env:
           GOOS: linux
@@ -56,6 +57,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare build date
+        id: date
+        run: echo "value=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -70,6 +74,7 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+            DATE=${{ steps.date.outputs.value }}
           # 不生成 provenance / SBOM attestation，避免 GHCR 出现 unknown/unknown 平台 tag
           provenance: false
           sbom: false

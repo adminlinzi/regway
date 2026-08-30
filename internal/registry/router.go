@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"strings"
 
 	"regway/internal/config"
@@ -48,7 +49,12 @@ func (r *Router) lookup(host string) *Upstream {
 }
 
 // Resolve 把仓库路径（/v2/ 之后部分）解析为上游与上游仓库名。
-func (r *Router) Resolve(repo string) (*Upstream, string) {
+//
+// 安全约束：仅允许命中内置 / 已配置上游的注册域。对未知且含点的主机
+// 一律返回 error 拒绝代理，不再做 best-effort 转发。该限制用于消除
+// 「开放代理 / SSRF 跳板」风险——否则攻击者可借未知主机让本服务代为
+// 访问任意 HTTPS 端点（如云厂商元数据服务 169.254.169.254、内网服务等）。
+func (r *Router) Resolve(repo string) (*Upstream, string, error) {
 	parts := strings.SplitN(repo, "/", 2)
 	first := parts[0]
 	rest := ""
@@ -56,17 +62,18 @@ func (r *Router) Resolve(repo string) (*Upstream, string) {
 		rest = parts[1]
 	}
 
+	if up := r.lookup(first); up != nil {
+		return up, rest, nil
+	}
+
 	if strings.Contains(first, ".") {
-		if up := r.lookup(first); up != nil {
-			return up, rest
-		}
-		// 未知但含点的主机：best-effort 当作其自身注册域
-		return NewUpstream(first, first, "", ""), rest
+		// 未知注册域：拒绝，避免开放代理 / SSRF
+		return nil, "", fmt.Errorf("未知注册域，拒绝代理: %s", first)
 	}
 
 	// Docker Hub
 	if rest == "" {
-		return r.dockerHub, "library/" + first
+		return r.dockerHub, "library/" + first, nil
 	}
-	return r.dockerHub, repo
+	return r.dockerHub, repo, nil
 }

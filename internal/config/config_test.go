@@ -52,14 +52,14 @@ func TestLoadFile(t *testing.T) {
 func TestDefaultUpstreams(t *testing.T) {
 	ups := DefaultUpstreams()
 	want := map[string]string{
-		"docker.io":          "registry-1.docker.io",
-		"registry.k8s.io":    "registry.k8s.io",
-		"k8s.gcr.io":         "registry.k8s.io",
-		"gcr.io":             "gcr.io",
-		"ghcr.io":            "ghcr.io",
-		"quay.io":            "quay.io",
-		"mcr.microsoft.com":  "mcr.microsoft.com",
-		"public.ecr.aws":     "public.ecr.aws",
+		"docker.io":         "registry-1.docker.io",
+		"registry.k8s.io":   "registry.k8s.io",
+		"k8s.gcr.io":        "registry.k8s.io",
+		"gcr.io":            "gcr.io",
+		"ghcr.io":           "ghcr.io",
+		"quay.io":           "quay.io",
+		"mcr.microsoft.com": "mcr.microsoft.com",
+		"public.ecr.aws":    "public.ecr.aws",
 	}
 	if len(ups) != len(want) {
 		t.Fatalf("default upstreams count = %d, want %d", len(ups), len(want))

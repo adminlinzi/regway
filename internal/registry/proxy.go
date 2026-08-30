@@ -18,21 +18,23 @@ import (
 
 // Proxy 是 Registry V2 pull-through 代理的核心处理器。
 type Proxy struct {
-	router      *Router
-	cache       *cache.Cache
-	cfg         *config.Config
-	m           *metrics.Metrics
-	allowIPs    []net.IP
-	allowCIDRs  []*net.IPNet
+	router     *Router
+	cache      *cache.Cache
+	cfg        *config.Config
+	m          *metrics.Metrics
+	allowIPs   []net.IP
+	allowCIDRs []*net.IPNet
+	trustProxy bool
 }
 
 // NewProxy 创建代理处理器。
 func NewProxy(cfg *config.Config, c *cache.Cache, m *metrics.Metrics) *Proxy {
 	p := &Proxy{
-		router: NewRouter(cfg.Upstreams),
-		cache:  c,
-		cfg:    cfg,
-		m:      m,
+		router:     NewRouter(cfg.Upstreams),
+		cache:      c,
+		cfg:        cfg,
+		m:          m,
+		trustProxy: cfg.Server.TrustProxyHeaders,
 	}
 	for _, s := range cfg.Allowlist {
 		if strings.Contains(s, "/") {
@@ -59,7 +61,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[proxy] %s %s remote=%s ua=%s", r.Method, r.URL.Path, r.RemoteAddr, r.UserAgent())
 
 	if !p.allowed(r) {
-		log.Printf("[proxy] forbidden remote=%s", clientIP(r))
+		log.Printf("[proxy] forbidden remote=%s", p.clientIP(r))
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -94,7 +96,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ---- 各类请求处理 ----
 
 func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) {
-	up, upRepo := p.router.Resolve(repo)
+	up, upRepo, err := p.router.Resolve(repo)
+	if err != nil {
+		log.Printf("[proxy] tags resolve error: %v", err)
+		http.Error(w, "未知注册域", http.StatusNotFound)
+		return
+	}
 	log.Printf("[proxy] tags repo=%s upstream=%s upRepo=%s", repo, up.Registry, upRepo)
 	p.m.IncPull(up.Name, "tags")
 	upstreamURL := fmt.Sprintf("https://%s/v2/%s/tags/list?%s", up.Registry, upRepo, r.URL.RawQuery)
@@ -102,7 +109,12 @@ func (p *Proxy) handleTags(w http.ResponseWriter, r *http.Request, repo string) 
 }
 
 func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref string) {
-	up, upRepo := p.router.Resolve(repo)
+	up, upRepo, err := p.router.Resolve(repo)
+	if err != nil {
+		log.Printf("[proxy] manifest resolve error: %v", err)
+		http.Error(w, "未知注册域", http.StatusNotFound)
+		return
+	}
 	log.Printf("[proxy] manifest repo=%s ref=%s upstream=%s upRepo=%s", repo, ref, up.Registry, upRepo)
 
 	// HEAD 直接透传（无需缓存）
@@ -185,7 +197,18 @@ func (p *Proxy) handleManifest(w http.ResponseWriter, r *http.Request, repo, ref
 }
 
 func (p *Proxy) handleBlob(w http.ResponseWriter, r *http.Request, repo, digest string) {
-	up, upRepo := p.router.Resolve(repo)
+	// B 修复：严格校验 digest，拒绝可造成路径穿越的非法输入
+	if !cache.IsValidDigest(digest) {
+		log.Printf("[proxy] blob invalid digest=%s", digest)
+		http.Error(w, "非法的 digest", http.StatusBadRequest)
+		return
+	}
+	up, upRepo, err := p.router.Resolve(repo)
+	if err != nil {
+		log.Printf("[proxy] blob resolve error: %v", err)
+		http.Error(w, "未知注册域", http.StatusNotFound)
+		return
+	}
 	log.Printf("[proxy] blob repo=%s digest=%s upstream=%s upRepo=%s method=%s", repo, digest, up.Registry, upRepo, r.Method)
 
 	// HEAD：优先命中缓存
@@ -329,7 +352,7 @@ func (p *Proxy) allowed(r *http.Request) bool {
 	if len(p.allowIPs) == 0 && len(p.allowCIDRs) == 0 {
 		return true
 	}
-	ip := clientIP(r)
+	ip := p.clientIP(r)
 	if ip == nil {
 		return false
 	}
@@ -346,15 +369,21 @@ func (p *Proxy) allowed(r *http.Request) bool {
 	return false
 }
 
-func clientIP(r *http.Request) net.IP {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if ip := net.ParseIP(strings.TrimSpace(strings.Split(xff, ",")[0])); ip != nil {
-			return ip
+// clientIP 解析客户端 IP 用于 IP 白名单判定。
+// 仅当 trustProxy 为 true（regway 位于可信反向代理之后）时才信任
+// X-Forwarded-For / X-Real-IP；否则一律使用 TCP 对端地址 RemoteAddr，
+// 避免直连暴露时被伪造的代理头绕过白名单。
+func (p *Proxy) clientIP(r *http.Request) net.IP {
+	if p.trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if ip := net.ParseIP(strings.TrimSpace(strings.Split(xff, ",")[0])); ip != nil {
+				return ip
+			}
 		}
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		if ip := net.ParseIP(strings.TrimSpace(xri)); ip != nil {
-			return ip
+		if xri := r.Header.Get("X-Real-IP"); xri != "" {
+			if ip := net.ParseIP(strings.TrimSpace(xri)); ip != nil {
+				return ip
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

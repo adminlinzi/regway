@@ -239,6 +239,13 @@ ACCESS HEAD /v2/library/busybox/manifests/1.38.0 ...
 - 服务暴露在公网 EIP 上，**默认允许所有人使用**，存在被第三方蹭带宽的风险。建议：
   - 在 `config.yaml` 的 `allowlist` 填写你国内服务器的 IP/CIDR；或
   - 在云防火墙仅对国内 IP 开放 8080 端口。
+- **仅代理已配置的注册域**：regway 只转发内置 8 个上游与你在 `upstreams` 中显式配置的注册域；
+  未配置的注册域会被直接拒绝（404），避免被当作开放代理 / SSRF 跳板去访问云元数据或内网。
+  需要代理新 registry 时，记得在 `upstreams` 中追加。
+- **blob digest 强制校验**：缓存写入前对 digest 做 OCI 格式强校验，非法 digest 直接返回 400，
+  杜绝路径穿越与脏数据写入。
+- **IP 白名单与代理头**：`trust_proxy_headers` 默认 `false`（直连暴露安全）；仅当位于可信反向代理
+  之后才开启。推荐「云安全组 + `allowlist` + 可信代理才开 `trust_proxy_headers`」的纵深组合。
 - 镜像内容按 digest 校验，HTTP 明文下难以被篡改注入（digest 不匹配时客户端会拒绝）。
 - 启用 HTTPS 可进一步防中间人，但需要你为 EIP 绑定域名并配置证书（修改 `server.tls`）。
 - Docker Hub 凭证等敏感项只通过环境变量注入，不写入配置文件。
