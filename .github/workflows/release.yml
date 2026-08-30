@@ -60,7 +60,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          dockerfile: build/Dockerfile
+          file: build/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           # 镜像 tag 与代码 tag 一致；latest 始终指向最新一次发布的版本
