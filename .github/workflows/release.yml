@@ -69,6 +69,9 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+          # 不生成 provenance / SBOM attestation，避免 GHCR 出现 unknown/unknown 平台 tag
+          provenance: false
+          sbom: false
 
   # 3) 创建正式 release，附版本化二进制资产 + 自动生成 release notes
   release:
